@@ -6,3 +6,5 @@ __pycache__/
 .streamlit/secrets.toml
 *.db
 *.sqlite3
+.idea/
+.idea/workspace.xml

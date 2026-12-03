@@ -3,11 +3,12 @@
 
 import streamlit as st
 from datetime import date, datetime
+import pandas as pd
 import uuid
 
 # Imports do projeto
 from cogsd_escala.core.models import Trabalhador, Usuario, Escala, Ocorrencia, DiaEspecial
-from cogsd_escala.core.rules import RegrasFrequencia, RegraArt12
+from cogsd_escala.core.rules import RegrasFrequencia, RegraArt12, RegrasFerias
 from cogsd_escala.services.calendar_service import CalendarService
 from cogsd_escala.services.log_service import LogService
 from cogsd_escala.infrastructure.supabase_repository import SupabaseRepository
@@ -16,6 +17,8 @@ from cogsd_escala.config.auth import (
     is_logado, get_usuario_logado, get_role,
     is_admin, is_editor, fazer_login, fazer_logout
 )
+from cogsd_escala.services.export_service import ExportService
+from cogsd_escala.services.ferias_service import FeriasService
 
 # ============================================
 # CONFIGURAÇÃO
@@ -33,6 +36,8 @@ def get_repo():
 
 
 repo = get_repo()
+export_service = ExportService(repo)
+ferias_service = FeriasService(repo)
 log = LogService(repo)
 
 # ============================================
@@ -126,6 +131,32 @@ st.markdown("""
                         0 0 30px 8px rgba(127, 255, 0, 0.5);
         }
     }
+
+    /* ============================================
+       DESTAQUE DO PRÓPRIO TRABALHADOR
+       ============================================ */
+    @keyframes pulse-meu-nome {
+        0%, 100% {
+            outline-color: #FFD700;
+            box-shadow: 0 0 0 0 rgba(255, 215, 0, 0.6);
+        }
+        50% {
+            outline-color: #FFA500;
+            box-shadow: 0 0 0 4px rgba(255, 165, 0, 0.4);
+        }
+    }
+    
+    .meu-turno {
+        outline: 2px solid #FFD700 !important;
+        outline-offset: 1px !important;
+        animation: pulse-meu-nome 1.5s ease-in-out infinite !important;
+        font-weight: bold !important;
+    }
+    
+    .meu-turno::after {
+        content: " 👈";
+        font-size: 0.9em;
+    }
     
     .dia-hoje {
         outline: 4px solid #00E5FF !important;
@@ -138,7 +169,7 @@ st.markdown("""
     
     .dia-hoje .badge-hoje {
         position: absolute;
-        top: -10px;
+        bottom: -10px;
         right: -8px;
         background: linear-gradient(135deg, #00E5FF, #7FFF00);
         color: #000;
@@ -243,15 +274,34 @@ def aba_escala():
 
     # Filtros
     col1, col2 = st.columns(2)
+
+    # Define o ano atual (ou o mais próximo disponível)
+    hoje = date.today()
+    ano_atual = hoje.year
+    anos = CalendarService.get_anos_disponiveis()
+
+    if ano_atual in anos:
+        index_ano = anos.index(ano_atual)
+    else:
+        index_ano = 0
+
     with col1:
-        anos = CalendarService.get_anos_disponiveis()
-        ano = st.selectbox("Ano", anos, key="ano_escala")
+        ano = st.selectbox("Ano", anos, index=index_ano, key="ano_escala")
+
     with col2:
         meses = CalendarService.get_meses(ano)
-        mes_nome = st.selectbox("Mês", [m[1] for m in meses], key="mes_escala")
+        nomes_meses = [m[1] for m in meses]
+        meses_numeros = [m[0] for m in meses]
+
+        # Define o mês atual (se o ano for o atual e o mês está disponível)
+        if ano == ano_atual and hoje.month in meses_numeros:
+            index_mes = meses_numeros.index(hoje.month)
+        else:
+            index_mes = 0
+
+        mes_nome = st.selectbox("Mês", nomes_meses, index=index_mes, key="mes_escala")
         mes = [m[0] for m in meses if m[1] == mes_nome][0]
 
-    # Carrega dados do mês
     # Carrega dados do mês
     escalas_mes = get_escalas_mes(ano, mes)
 
@@ -262,12 +312,13 @@ def aba_escala():
     todos_dict = {t["id"]: t for t in todos_trabalhadores}
 
     if is_admin():
-        # Admin vê todos (pode alocar qualquer um)
+        # Admin pode alocar qualquer um
         trabalhadores_dict = todos_dict
     else:
         # Editor/viewer só pode se alocar a si mesmo
         usuario = get_usuario_logado()
-        trabalhador_id = usuario.get("trabalhador_id")
+        trabalhador_id = usuario.get("trabalhador_id") if usuario else None
+
         if trabalhador_id:
             trabalhadores_dict = {
                 t["id"]: t for t in todos_trabalhadores
@@ -277,6 +328,13 @@ def aba_escala():
             trabalhadores_dict = {}
 
     dias_especiais = get_dias_especiais(ano)
+
+    # Trabalhador logado (para destaque do próprio nome)
+    usuario_logado = get_usuario_logado()
+    trabalhador_logado_id = usuario_logado.get("trabalhador_id") if usuario_logado else None
+
+    # Total de trabalhadores ATIVOS (para o cálculo do percentual)
+    total_trabalhadores_ativos = len(todos_dict)
 
     # Aviso se não-admin não tem trabalhador vinculado
     if not is_admin() and not trabalhadores_dict:
@@ -334,7 +392,68 @@ def aba_escala():
                 data_str_iso = dia_info['data'].isoformat()
                 dia_especial = dias_especiais_set.get(data_str_iso)
 
-                # Cores por tipo de dia
+                # ============================================
+                # 1º: CALCULA O PERCENTUAL (antes de usar no card)
+                # ============================================
+                percentual = None
+
+                # Separa turnos: normais (primeiro) vs ocorrência (depois)
+                turnos_normais = []
+                turnos_ocorrencia = []
+
+                for e in escalas_dia:
+                    trab = todos_dict.get(e["trabalhador_id"])
+                    if not trab:
+                        continue
+                    ocorr = e.get("ocorrencia")
+                    if ocorr is None or ocorr == "":
+                        turnos_normais.append(e)
+                    else:
+                        turnos_ocorrencia.append(e)
+
+                turnos_ordenados = turnos_normais + turnos_ocorrencia
+
+                # Cálculo do percentual
+                # Denominador: total de ativos MENOS exceções no dia
+                excecoes_no_dia = 0
+                for e in escalas_dia:
+                    if e.get("ocorrencia") in {
+                        "Férias", "Licença médica", "Licença pessoal",
+                        "Usufruto do Banco de Horas", "PEPS", "Outros",
+                    }:
+                        excecoes_no_dia += 1
+
+                denominador = total_trabalhadores_ativos - excecoes_no_dia
+                numerador = len(turnos_normais)
+
+                if denominador > 0:
+                    percentual = (numerador / denominador) * 100
+
+                # ============================================
+                # CÁLCULO DO PERCENTUAL
+                # Numerador: trabalhadores em dia normal
+                # Denominador: total de trabalhadores ativos MENOS os que
+                #              estão com ocorrência de exceção NO DIA
+                # ============================================
+                # Conta quantos estão em exceção (férias, licença, etc.) hoje
+                excecoes_no_dia = 0
+                for e in escalas_dia:
+                    if e.get("ocorrencia") in {
+                        "Férias", "Licença médica", "Licença pessoal",
+                        "Usufruto do Banco de Horas", "PEPS", "Outros",
+                    }:
+                        excecoes_no_dia += 1
+
+                # Denominador: total de ativos - exceções no dia
+                denominador = total_trabalhadores_ativos - excecoes_no_dia
+                numerador = len(turnos_normais)
+
+                if denominador > 0:
+                    percentual = (numerador / denominador) * 100
+
+                # ============================================
+                # 2º: DEFINE CORES DO DIA
+                # ============================================
                 if dia_especial:
                     if dia_especial["tipo"] == "Feriado":
                         bg = "#e8f5e9"
@@ -349,6 +468,33 @@ def aba_escala():
                     bg = "#ffffff"
                     border = "#bdc3c7"
 
+                # ============================================
+                # 3º: BADGE DO PERCENTUAL
+                # ============================================
+                badge_percentual = ""
+                if percentual is not None:
+                    if percentual < 50:
+                        badge_percentual = (
+                            f'<div style="position:absolute;top:4px;right:4px;'
+                            f'background:#e74c3c;color:white;'
+                            f'padding:2px 6px;border-radius:8px;'
+                            f'font-size:0.75em;font-weight:bold;" '
+                            f'title="Presença abaixo de 50%">'
+                            f'⚠️ {percentual:.0f}%</div>'
+                        )
+                    else:
+                        badge_percentual = (
+                            f'<div style="position:absolute;top:4px;right:4px;'
+                            f'background:#27ae60;color:white;'
+                            f'padding:2px 6px;border-radius:8px;'
+                            f'font-size:0.75em;font-weight:bold;" '
+                            f'title="Presença adequada">'
+                            f'{percentual:.0f}%</div>'
+                        )
+
+                # ============================================
+                # 4º: MONTA O CARD
+                # ============================================
                 # Verifica se é o dia de hoje
                 is_hoje = (dia_info['data'] == date.today())
                 classe_hoje = "dia-hoje" if is_hoje else ""
@@ -356,88 +502,115 @@ def aba_escala():
 
                 card_html = (
                     f'<div class="{classe_hoje}" '
-                    f'style="background:{bg};border-left:4px solid {border};'
+                    f'style="position:relative;background:{bg};'
+                    f'border-left:4px solid {border};'
                     f'border-radius:8px;padding:8px;margin:4px 0;min-height:100px;">'
                     f'{badge_hoje}'
+                    f'{badge_percentual}'
                     f'<div style="font-weight:bold;font-size:1.1em;color:#2c3e50;">'
                     f'{dia_info["dia"]}</div>'
-                    f'<div style="color:#7f8c8d;font-size:0.75em;margin-bottom:5px;">'
+                    f'<div style="color:#7f8c8d;font-size:0.85em;margin-bottom:5px;">'
                     f'{dia_info["dia_semana_curto"]}</div>'
                 )
 
                 # Descrição do dia especial
                 if dia_especial and dia_especial.get("descricao"):
                     card_html += (
-                        f'<div style="color:{border};font-size:0.7em;'
+                        f'<div style="color:{border};font-size:0.85em;'
                         f'font-weight:bold;margin:2px 0;line-height:1.1;'
                         f'word-wrap:break-word;">'
                         f'{dia_especial["descricao"]}</div>'
                     )
                 elif dia_especial:
                     card_html += (
-                        f'<div style="color:{border};font-size:0.7em;'
+                        f'<div style="color:{border};font-size:0.85em;'
                         f'font-weight:bold;margin:2px 0;">'
                         f'{dia_especial["tipo"]}</div>'
                     )
 
-                # Turnos com cor do trabalhador + ocorrência (se houver)
-                for e in escalas_dia:
-                    trab = trabalhadores_dict.get(e["trabalhador_id"])
+                # ============================================
+                # 5º: TURNOS (ordenados)
+                # ============================================
+                for e in turnos_ordenados:
+                    trab = todos_dict.get(e["trabalhador_id"])
                     if trab:
-                        turno_txt = e.get("turno") or "Diurno"
-                        cor_trab = trab.get("cor", "#3498db")
                         ocorrencia = e.get("ocorrencia")
+                        # Mostra turno apenas se NÃO houver ocorrência
+                        if ocorrencia:
+                            turno_txt = ""
+                        else:
+                            turno_txt = e.get("turno") or "Diurno"
+
+                        # ============================================
+                        # COR DO CARD: cinza claro se tiver ocorrência
+                        # ============================================
+                        if ocorrencia:
+                            # Cinza claro (ocorrência)
+                            cor_trab = "#ECEFF1"
+                            cor_texto = "#37474F"  # cinza escuro (contraste)
+                        else:
+                            # Cor original do cadastro (dia normal)
+                            cor_trab = trab.get("cor", "#3498db")
+                            cor_texto = "white"
 
                         # Emoji e cor de destaque por ocorrência
                         emoji_ocorr = ""
                         badge_cor = ""
                         if ocorrencia == "Falta sem justificativa":
-                            emoji_ocorr = "❌"
-                            badge_cor = "#c0392b"
+                            emoji_ocorr = "🚫"
+                            #badge_cor = "#c0392b"
                         elif ocorrencia == "Licença médica":
                             emoji_ocorr = "🏥"
-                            badge_cor = "#e74c3c"
+                            #badge_cor = "#e74c3c"
                         elif ocorrencia == "Licença pessoal":
                             emoji_ocorr = "📋"
-                            badge_cor = "#e67e22"
+                            #badge_cor = "#e67e22"
+                        elif ocorrencia == "Férias":
+                            emoji_ocorr = "🏖️"
+                            #badge_cor = "#3498db"
+                        elif ocorrencia == "Plantão":
+                            emoji_ocorr = "🚨"
+                            #badge_cor = "#e74c3c"
                         elif ocorrencia == "Usufruto do Banco de Horas":
                             emoji_ocorr = "⏰"
-                            badge_cor = "#f39c12"
-                        elif ocorrencia == "Feriado":
-                            emoji_ocorr = "🎉"
-                            badge_cor = "#27ae60"
-                        elif ocorrencia == "Ponto facultativo":
-                            emoji_ocorr = "🎊"
-                            badge_cor = "#f1c40f"
+                            #badge_cor = "#f39c12"
                         elif ocorrencia == "PEPS":
                             emoji_ocorr = "📝"
-                            badge_cor = "#9b59b6"
+                            #badge_cor = "#9b59b6"
                         elif ocorrencia == "Outros":
                             emoji_ocorr = "📌"
-                            badge_cor = "#95a5a6"
-                        # Se for None (dia normal), não tem emoji
+                            #badge_cor = "#95a5a6"
+
+                        # Aplica destaque se for o próprio trabalhador logado
+                        is_meu_turno = (trab["id"] == trabalhador_logado_id)
+                        classe_meu = "meu-turno" if is_meu_turno else ""
+
+                        # Monta o texto do nome (com turno se não for ocorrência)
+                        if turno_txt:
+                            nome_exibido = f'{trab["nome"][:12]} ({turno_txt[:7]})'
+                        else:
+                            nome_exibido = f'{trab["nome"][:12]}'
 
                         card_html += (
-                            f'<div style="background:{cor_trab};color:white;'
+                            f'<div class="{classe_meu}" '
+                            f'style="background:{cor_trab};color:{cor_texto};'
                             f'border-radius:5px;padding:3px 6px;margin:2px 0;'
-                            f'font-size:0.7em;display:flex;justify-content:space-between;'
+                            f'font-size:0.85em;font-weight:bold;display:flex;justify-content:space-between;'
                             f'align-items:center;">'
-                            f'<span>{trab["nome"][:12]} ({turno_txt[:7]})</span>'
+                            f'<span>{nome_exibido}</span>'
                         )
 
-                        # Adiciona badge da ocorrência (se houver)
                         if emoji_ocorr:
                             card_html += (
                                 f'<span style="background:{badge_cor}; '
                                 f'padding:1px 5px; border-radius:3px; '
-                                f'font-size:0.85em; font-weight:bold;" '
+                                f'font-size:0.85em; font-weight:bold; color:white;" '
                                 f'title="{ocorrencia}">'
                                 f'{emoji_ocorr}</span>'
                             )
 
                         card_html += '</div>'
                 st.markdown(card_html, unsafe_allow_html=True)
-
                 # Botões (admin/editor)
                 if is_editor():
                     col_add, col_rm = st.columns(2)
@@ -445,12 +618,9 @@ def aba_escala():
                         with st.popover("➕"):
                             st.markdown(f"**{dia_info['data_formatada']}**")
                             if trabalhadores_dict:
-                                nomes = [t["nome"] for t in trabalhadores_dict.values()]
+                                nomes = sorted([t["nome"] for t in trabalhadores_dict.values()])
                                 trab_nome = st.selectbox("Trabalhador", nomes, key=f"add_{data_str}")
                                 trab_id = [tid for tid, t in trabalhadores_dict.items() if t["nome"] == trab_nome][0]
-
-                                turnos_opcoes = ["Manhã", "Tarde", "Diurno"]
-                                turno = st.selectbox("Turno", turnos_opcoes, key=f"turno_{data_str}")
 
                                 # ============================================
                                 # OCORRÊNCIA (opcional - para Art. 12)
@@ -458,9 +628,13 @@ def aba_escala():
                                 st.markdown("**Ocorrência do dia:**")
                                 ocorrencias_opcoes = [
                                     "Nenhuma (dia normal)",
+                                    "Falta sem justificativa",
                                     "Licença médica",
                                     "Licença pessoal",
+                                    "Férias",
+                                    "Plantão",
                                     "Usufruto do Banco de Horas",
+                                    "PEPS",
                                     "Outros",
                                 ]
                                 ocorrencia_sel = st.selectbox(
@@ -468,12 +642,25 @@ def aba_escala():
                                     ocorrencias_opcoes,
                                     key=f"ocorr_{data_str}",
                                     help=(
-                                        "Ocorrências como Licença, Afastamento, Férias, etc. "
+                                        "Ocorrências como Licença, Férias, PEPS, etc. "
                                         "são exceções do Art. 12 (§3º III) e não contam "
                                         "no limite de 50% de remotos."
                                     )
                                 )
                                 ocorrencia = None if ocorrencia_sel.startswith("Nenhuma") else ocorrencia_sel
+
+                                # Mostra turno se:
+                                # - Não houver ocorrência (dia normal), OU
+                                # - Ocorrência for "Plantão" (plantão tem turno)
+                                turnos_opcoes = ["Manhã", "Tarde", "Diurno"]
+                                if ocorrencia is None or ocorrencia == "Plantão":
+                                    turno = st.selectbox(
+                                        "Turno",
+                                        turnos_opcoes,
+                                        key=f"turno_normal_{data_str}"
+                                    )
+                                else:
+                                    turno = None
 
                                 if st.button("Confirmar", key=f"btn_add_{data_str}"):
                                     existe = any(e["trabalhador_id"] == trab_id for e in escalas_dia)
@@ -483,7 +670,7 @@ def aba_escala():
                                         dados = {
                                             "data": data_str,
                                             "trabalhador_id": trab_id,
-                                            "turno": None if turno == "Diurno" else turno,
+                                            "turno": None if (turno is None or turno == "Diurno") else turno,
                                             "ocorrencia": ocorrencia,
                                         }
                                         novo_id = repo.adicionar_escala(dados)
@@ -501,38 +688,151 @@ def aba_escala():
                         if escalas_dia:
                             with st.popover("🗑️"):
                                 st.markdown(f"**Remover de {dia_info['data_formatada']}**")
+
+                                # ============================================
+                                # SEPARA EM 3 GRUPOS:
+                                # 1. Normais/Plantão
+                                # 2. Outras exceções (licença, falta, PEPS...)
+                                # 3. Férias (SEMPRE POR ÚLTIMO)
+                                # ============================================
+                                categorias_excecao_rm = {
+                                    "Falta sem justificativa", "Licença médica",
+                                    "Licença pessoal",
+                                    "Usufruto do Banco de Horas", "PEPS", "Outros",
+                                }
+
+                                escalas_normais = []
+                                escalas_excecao = []
+                                escalas_ferias = []  # ← NOVO: férias separadas
+
                                 for e in escalas_dia:
-                                    trab = todos_dict.get(e["trabalhador_id"])
-                                    if not trab:
-                                        continue
-
-                                    # Admin pode remover qualquer um
-                                    # Editor só pode remover a si mesmo
-                                    pode_remover = is_admin() or (e["trabalhador_id"] in trabalhadores_dict)
-
-                                    if pode_remover:
-                                        if st.button(f"❌ {trab['nome']}", key=f"rm_{e['id']}"):
-                                            log_async("DELETE", "escalas", e["id"], dados_anteriores=e)
-                                            repo.remover_escala(e["id"])
-                                            get_escalas_mes.clear()
-                                            st.rerun()
+                                    ocorr = e.get("ocorrencia")
+                                    if ocorr == "Férias":
+                                        escalas_ferias.append(e)
+                                    elif ocorr in categorias_excecao_rm:
+                                        escalas_excecao.append(e)
                                     else:
-                                        # Mostra nome mas sem botão
-                                        st.markdown(
-                                            f"<div style='padding:4px 8px; margin:2px 0; "
-                                            f"background:#f0f0f0; border-radius:4px; "
-                                            f"color:#999; font-size:0.85em;'>"
-                                            f"🔒 {trab['nome']}</div>",
-                                            unsafe_allow_html=True
-                                        )
+                                        # Dia normal (None) ou Plantão
+                                        escalas_normais.append(e)
 
-    # Legenda de ocorrências
+                                # Ordena cada grupo por nome do trabalhador
+                                escalas_normais.sort(
+                                    key=lambda e: todos_dict.get(e["trabalhador_id"], {}).get("nome", "").lower()
+                                )
+                                escalas_excecao.sort(
+                                    key=lambda e: todos_dict.get(e["trabalhador_id"], {}).get("nome", "").lower()
+                                )
+                                escalas_ferias.sort(
+                                    key=lambda e: todos_dict.get(e["trabalhador_id"], {}).get("nome", "").lower()
+                                )
+
+                                # ============================================
+                                # GRUPO 1: NORMAIS / PLANTÃO
+                                # ============================================
+                                if escalas_normais:
+                                    st.markdown("**Dias normais e plantões:**")
+                                    for e in escalas_normais:
+                                        trab = todos_dict.get(e["trabalhador_id"])
+                                        if trab:
+                                            pode_remover = is_admin() or (e["trabalhador_id"] in trabalhadores_dict)
+
+                                            if pode_remover:
+                                                if st.button(f"❌ {trab['nome']}", key=f"rm_{e['id']}"):
+                                                    log_async("DELETE", "escalas", e["id"], dados_anteriores=e)
+                                                    repo.remover_escala(e["id"])
+                                                    get_escalas_mes.clear()
+                                                    st.rerun()
+                                            else:
+                                                st.markdown(
+                                                    f"<div style='padding:4px 8px; margin:2px 0; "
+                                                    f"background:#f0f0f0; border-radius:4px; "
+                                                    f"color:#999; font-size:0.85em;'>"
+                                                    f"🔒 {trab['nome']}</div>",
+                                                    unsafe_allow_html=True
+                                                )
+
+                                # ============================================
+                                # GRUPO 2: EXCEÇÕES (licença, falta, PEPS, etc.)
+                                # ============================================
+                                if escalas_excecao:
+                                    st.markdown("---")
+                                    st.markdown("**Ocorrências (afastamentos):**")
+                                    for e in escalas_excecao:
+                                        trab = todos_dict.get(e["trabalhador_id"])
+                                        if trab:
+                                            ocorrencia = e.get("ocorrencia")
+
+                                            pode_remover = is_admin() or (e["trabalhador_id"] in trabalhadores_dict)
+
+                                            if pode_remover:
+                                                if st.button(f"❌ {trab['nome']} ({ocorrencia})", key=f"rm_{e['id']}"):
+                                                    log_async("DELETE", "escalas", e["id"], dados_anteriores=e)
+                                                    repo.remover_escala(e["id"])
+                                                    get_escalas_mes.clear()
+                                                    st.rerun()
+                                            else:
+                                                st.markdown(
+                                                    f"<div style='padding:4px 8px; margin:2px 0; "
+                                                    f"background:#f0f0f0; border-radius:4px; "
+                                                    f"color:#999; font-size:0.85em;'>"
+                                                    f"🔒 {trab['nome']} ({ocorrencia})</div>",
+                                                    unsafe_allow_html=True
+                                                )
+
+                                # ============================================
+                                # GRUPO 3: FÉRIAS (SEMPRE POR ÚLTIMO)
+                                # ============================================
+                                if escalas_ferias:
+                                    st.markdown("---")
+                                    st.markdown("**🏖️ Férias:**")
+                                    st.caption(
+                                        "Para remover férias, use a aba **🏖️ Férias**."
+                                    )
+                                    for e in escalas_ferias:
+                                        trab = todos_dict.get(e["trabalhador_id"])
+                                        if trab:
+                                            st.markdown(
+                                                f"<div style='padding:4px 8px; margin:2px 0; "
+                                                f"background:#E3F2FD; border-radius:4px; "
+                                                f"color:#1565C0; font-size:0.85em; "
+                                                f"border-left:3px solid #3498db;'>"
+                                                f"🏖️ {trab['nome']} (Férias)</div>",
+                                                unsafe_allow_html=True
+                                            )
+
+    # ============================================
+    # LEGENDA 1: DIAS ESPECIAIS / FIM DE SEMANA
+    # ============================================
+    st.markdown("---")
+    st.markdown(
+        "<div style='display:flex; gap:20px; justify-content:center; "
+        "font-size:1.1em; color:#555; flex-wrap:wrap;'>"
+        "<div><span style='display:inline-block; width:14px; height:14px; "
+        "background:#4caf50; border-radius:50%; vertical-align:middle; "
+        "margin-right:6px;'></span>Feriado</div>"
+        "<div><span style='display:inline-block; width:14px; height:14px; "
+        "background:#ffc107; border-radius:50%; vertical-align:middle; "
+        "margin-right:6px;'></span>Ponto Facultativo</div>"
+        "<div><span style='display:inline-block; width:14px; height:14px; "
+        "background:#e74c3c; border-radius:50%; vertical-align:middle; "
+        "margin-right:6px;'></span>Fim de semana</div>"
+        "</div>",
+        unsafe_allow_html=True
+    )
+
+    # ============================================
+    # LEGENDA 2: OCORRÊNCIAS
+    # ============================================
     st.markdown(
         "<div style='display:flex; gap:15px; justify-content:center; "
-        "font-size:0.8em; color:#555; margin-top:10px; flex-wrap:wrap;'>"
+        "font-size:0.9em; color:#555; margin-top:12px; flex-wrap:wrap;'>"
+        "<div>❌ Falta</div>"
         "<div>🏥 Lic. médica</div>"
         "<div>📋 Lic. pessoal</div>"
+        "<div>🏖️ Férias</div>"
+        "<div>🚨 Plantão</div>"
         "<div>⏰ Usufruto BH</div>"
+        "<div>📝 PEPS</div>"
         "<div>📌 Outros</div>"
         "</div>",
         unsafe_allow_html=True
@@ -541,7 +841,6 @@ def aba_escala():
         "💡 Ocorrências (Licença, Férias, PEPS, etc.) são exceções do Art. 12 "
         "(§3º III) e não contam no limite de 50% de remotos."
     )
-
 
 
 # ============================================
@@ -746,6 +1045,271 @@ def aba_trabalhadores():
                     st.session_state["form_trab_counter"] += 1
                     st.success(f"✅ {nome_novo} adicionado!")
                     st.rerun()
+
+
+# ============================================
+# ABA: FÉRIAS
+# ============================================
+def aba_ferias():
+    st.markdown("### 🏖️ Gerenciar Férias")
+    st.caption(
+        "Cada trabalhador tem direito a **30 dias por ano de competência**, "
+        "divididos em até **3 períodos**, sem sobreposição, com "
+        "**intervalo mínimo de 10 dias consecutivos** entre os períodos."
+    )
+
+    # ============================================
+    # FILTRA TRABALHADORES CONFORME ROLE
+    # ============================================
+    todos_trabalhadores = get_trabalhadores(apenas_ativos=True)
+
+    if not todos_trabalhadores:
+        st.warning("Cadastre trabalhadores primeiro!")
+        return
+
+    if is_admin() or is_editor():
+        # Admin e editor veem todos
+        trabalhadores = todos_trabalhadores
+    else:
+        # Viewer só vê a si mesmo
+        usuario = get_usuario_logado()
+        trab_id_logado = usuario.get("trabalhador_id") if usuario else None
+
+        if not trab_id_logado:
+            st.warning(
+                "⚠️ Seu usuário não está vinculado a um trabalhador. "
+                "Contate o administrador."
+            )
+            return
+
+        trabalhadores = [
+            t for t in todos_trabalhadores
+            if t["id"] == trab_id_logado
+        ]
+
+    # ============================================
+    # SELETOR DE TRABALHADOR
+    # ============================================
+    col1, col2 = st.columns(2)
+
+    with col1:
+        if is_admin() or is_editor():
+            # Admin/editor escolhem
+            nomes = ["Selecione..."] + sorted([t["nome"] for t in trabalhadores])
+            trab_sel = st.selectbox("Trabalhador", nomes, key="ferias_trab")
+        else:
+            # Viewer só vê o próprio (sem selectbox)
+            trab_sel = trabalhadores[0]["nome"]
+            st.text_input(
+                "Trabalhador",
+                value=trab_sel,
+                disabled=True,
+                key="ferias_trab_viewer"
+            )
+
+    if trab_sel == "Selecione...":
+        st.info("👆 Selecione um trabalhador para gerenciar as férias.")
+        return
+
+    trab_id = [t["id"] for t in trabalhadores if t["nome"] == trab_sel][0]
+
+    with col2:
+        anos = [2026, 2027, 2028, 2029, 2030]
+        ano_sel = st.selectbox("Ano de competência", anos, key="ferias_ano")
+
+    # Resumo
+    resumo = ferias_service.resumo_por_ano(trab_id, ano_sel)
+
+    col_dias, col_rest, col_periodos = st.columns(3)
+    with col_dias:
+        st.metric("Dias usados", f"{resumo['dias_usados']}/30")
+    with col_rest:
+        st.metric("Dias restantes", resumo["dias_restantes"])
+    with col_periodos:
+        st.metric("Períodos", f"{resumo['total_periodos']}/3")
+
+    # Barra de progresso
+    progresso = resumo["dias_usados"] / 30
+    st.progress(progresso, text=f"{resumo['dias_usados']} de 30 dias")
+
+    st.markdown("---")
+
+    # ============================================
+    # LISTA PERÍODOS (com numeração + edição)
+    # ============================================
+    st.markdown("#### 📋 Períodos cadastrados")
+
+    # Inicializa estado de edição
+    if "editando_ferias" not in st.session_state:
+        st.session_state["editando_ferias"] = None
+
+    if resumo["periodos"]:
+        for idx, p in enumerate(resumo["periodos"], start=1):
+            data_ini = date.fromisoformat(p["data_inicio"])
+            data_fim = date.fromisoformat(p["data_fim"])
+
+            # ============================================
+            # MODO EDIÇÃO
+            # ============================================
+            if st.session_state["editando_ferias"] == p["id"]:
+                st.markdown(f"**✏️ Editando {idx}º Período**")
+                with st.form(f"form_edit_ferias_{p['id']}"):
+                    col_a, col_b = st.columns(2)
+                    with col_a:
+                        novo_inicio = st.date_input(
+                            "Nova data de início",
+                            value=data_ini,
+                            min_value=date(ano_sel, 1, 1),
+                            max_value=date(ano_sel + 1, 12, 31),
+                            key=f"edit_ini_{p['id']}",
+                            format="DD/MM/YYYY"
+                        )
+                    with col_b:
+                        novo_fim = st.date_input(
+                            "Nova data de fim",
+                            value=data_fim,
+                            min_value=date(ano_sel, 1, 1),
+                            max_value=date(ano_sel + 1, 12, 31),
+                            key=f"edit_fim_{p['id']}",
+                            format="DD/MM/YYYY"
+                        )
+
+                    nova_obs = st.text_input(
+                        "Observações (opcional)",
+                        value=p.get("observacoes") or "",
+                        key=f"edit_obs_{p['id']}"
+                    )
+
+                    col_salvar, col_cancelar = st.columns(2)
+                    with col_salvar:
+                        if st.form_submit_button("💾 Salvar", use_container_width=True):
+                            try:
+                                # Valida (excluindo o próprio período)
+                                outros_periodos = [
+                                    x for x in resumo["periodos"]
+                                    if x["id"] != p["id"]
+                                ]
+                                valido, erros = RegrasFerias.validar_novo_periodo(
+                                    novo_inicio, novo_fim, outros_periodos
+                                )
+
+                                if not valido:
+                                    for e in erros:
+                                        st.error(f"❌ {e}")
+                                else:
+                                    # Atualiza (com sincronização da escala)
+                                    dias = (novo_fim - novo_inicio).days + 1
+                                    ferias_service.atualizar(
+                                        p["id"],
+                                        trabalhador_id=trab_id,
+                                        data_inicio=novo_inicio,
+                                        data_fim=novo_fim,
+                                        dias=dias,
+                                        observacoes=nova_obs or None,
+                                    )
+                                    get_escalas_mes.clear()
+                                    st.session_state["editando_ferias"] = None
+                                    st.success("✅ Período atualizado!")
+                                    st.rerun()
+                            except Exception as e:
+                                st.error(f"❌ {e}")
+                    with col_cancelar:
+                        if st.form_submit_button("❌ Cancelar", use_container_width=True):
+                            st.session_state["editando_ferias"] = None
+                            st.rerun()
+
+                st.markdown("---")
+                continue
+
+            # ============================================
+            # MODO VISUALIZAÇÃO
+            # ============================================
+            col_info, col_edit, col_del = st.columns([5, 1, 1])
+
+            with col_info:
+                st.markdown(
+                    f"**{idx}º Período:** "
+                    f"**{data_ini.strftime('%d/%m/%Y')}** a "
+                    f"**{data_fim.strftime('%d/%m/%Y')}** — "
+                    f"**{p['dias']} dias**"
+                    + (f" — _{p['observacoes']}_" if p.get("observacoes") else "")
+                )
+
+            with col_edit:
+                if st.button("✏️", key=f"edit_ferias_{p['id']}", help="Editar"):
+                    st.session_state["editando_ferias"] = p["id"]
+                    st.rerun()
+
+            with col_del:
+                if st.button("🗑️", key=f"rm_ferias_{p['id']}", help="Remover"):
+                    ferias_service.remover(p["id"])
+                    get_escalas_mes.clear()
+                    st.rerun()
+    else:
+        st.info("Nenhum período cadastrado para este ano.")
+
+    st.markdown("---")
+
+    # Formulário de adicionar
+    st.markdown("#### ➕ Adicionar Período")
+
+    # Verifica se pode adicionar mais
+    pode_adicionar = resumo["total_periodos"] < RegrasFerias.MAX_PERIODOS
+
+    if not pode_adicionar:
+        st.warning(
+            f"⚠️ Limite de {RegrasFerias.MAX_PERIODOS} períodos atingido. "
+            f"Remova um período para adicionar outro."
+        )
+    elif resumo["dias_restantes"] <= 0:
+        st.warning("⚠️ Todos os 30 dias já foram utilizados.")
+    else:
+        # Mostra qual será o número do período
+        proximo_num = resumo["total_periodos"] + 1
+        st.markdown(f"**Adicionando {proximo_num}º Período**")
+
+        with st.form("form_ferias"):
+            col_a, col_b = st.columns(2)
+            with col_a:
+                data_inicio = st.date_input(
+                    "Data de início",
+                    value=date(ano_sel, 1, 1),
+                    min_value=date(ano_sel, 1, 1),
+                    max_value=date(ano_sel + 1, 12, 31),
+                    key="ferias_inicio",
+                    format="DD/MM/YYYY"
+                )
+            with col_b:
+                data_fim = st.date_input(
+                    "Data de fim",
+                    value=date(ano_sel, 1, 15),
+                    min_value=date(ano_sel, 1, 1),
+                    max_value=date(ano_sel + 1, 12, 31),
+                    key="ferias_fim",
+                    format="DD/MM/YYYY"
+                )
+
+            observacoes = st.text_input("Observações (opcional)")
+
+            st.caption(
+                f"💡 Máximo: {resumo['dias_restantes']} dias restantes. "
+                f"Intervalo mínimo entre períodos: "
+                f"{RegrasFerias.INTERVALO_MINIMO_ENTRE_PERIODOS} dias."
+            )
+
+            if st.form_submit_button("Adicionar", type="primary"):
+                try:
+                    ferias_service.adicionar(
+                        trab_id, ano_sel, data_inicio, data_fim,
+                        observacoes,
+                        created_by=get_usuario_logado().get("email", "")
+                    )
+                    # Limpa o cache da escala para forçar atualização
+                    get_escalas_mes.clear()
+                    st.success(f"✅ {proximo_num}º Período adicionado!")
+                    st.rerun()
+                except ValueError as e:
+                    st.error(f"❌ {e}")
 
 # ============================================
 # ABA: USUÁRIOS (admin)
@@ -1067,56 +1631,201 @@ def main():
         tabs = st.tabs([
             "📅 Escala",
             "👥 Trabalhadores",
-            "⚠️ Ocorrências",
+            "🏖️ Férias",                    # ← NOVA
             "📆 Dias Especiais",
             "📊 Relatórios",
+            "📤 Exportar / Importar",
             "🔐 Usuários",
             "📝 Logs",
         ])
-        (tab_escala, tab_trab, tab_ocorr, tab_dias,
-         tab_rel, tab_users, tab_logs) = tabs
+        (tab_escala, tab_trab, tab_ferias, tab_dias,
+         tab_rel, tab_export, tab_users, tab_logs) = tabs
 
         with tab_escala:
             aba_escala()
         with tab_trab:
             aba_trabalhadores()
-        with tab_ocorr:
-            st.info("Em breve (Fase 2)")
+        with tab_ferias:
+            aba_ferias()
         with tab_dias:
             aba_dias_especiais()
         with tab_rel:
             st.info("Em breve (Fase 3)")
+        with tab_export:
+            sub_tab_exp, sub_tab_imp = st.tabs(["📤 Exportar", "📥 Importar"])
+            with sub_tab_exp:
+                aba_exportacao()
+            with sub_tab_imp:
+                aba_importacao()
         with tab_users:
             aba_usuarios()
         with tab_logs:
             aba_logs()
 
     elif is_editor():
-        # EDITOR: vê Escala, Dias Especiais, Atos Normativos e Relatórios
         tabs = st.tabs([
             "📅 Escala",
+            "🏖️ Férias",
             "📆 Dias Especiais",
             "📊 Relatórios",
+            "📤 Exportar",
         ])
-        tab_escala, tab_dias, tab_rel = tabs
+        tab_escala, tab_ferias, tab_dias, tab_rel, tab_export = tabs
 
         with tab_escala:
             aba_escala()
+        with tab_ferias:
+            aba_ferias()
         with tab_dias:
             aba_dias_especiais()
         with tab_rel:
             st.info("Em breve (Fase 3)")
+        with tab_export:
+            aba_exportacao()
 
     else:
-        # VIEWER: vê apenas Escala e Relatórios
-        tabs = st.tabs(["📅 Escala", "📊 Relatórios"])
-        tab_escala, tab_rel = tabs
+        # VIEWER: vê apenas Escala, Relatórios e Exportar
+        tabs = st.tabs([
+            "📅 Escala",
+            "🏖️ Férias",
+            "📊 Relatórios",
+            "📆 Dias Especiais",
+        ])
+        tab_escala, tab_ferias, tab_rel, tab_dias = tabs
 
         with tab_escala:
             aba_escala()
+        with tab_ferias:
+            aba_ferias()
         with tab_rel:
             st.info("Em breve (Fase 3)")
+        with tab_dias:
+            aba_dias_especiais()
 
+
+# ============================================
+# ABA: EXPORTAÇÃO
+# ============================================
+def aba_exportacao():
+    st.markdown("### 📤 Exportar Escala")
+    st.caption("Exporte os dados da escala em JSON, CSV ou XLSX.")
+
+    col1, col2 = st.columns(2)
+    with col1:
+        opcao_periodo = st.radio(
+            "Período",
+            ["Mês específico", "Completa (todo o banco)"],
+            horizontal=True
+        )
+
+    ano_sel = None
+    mes_sel = None
+    if opcao_periodo == "Mês específico":
+        with col2:
+            anos = CalendarService.get_anos_disponiveis()
+            ano_sel = st.selectbox("Ano", anos, key="export_ano")
+            meses = CalendarService.get_meses(ano_sel)
+            mes_nome_sel = st.selectbox(
+                "Mês",
+                [m[1] for m in meses],
+                key="export_mes"
+            )
+            mes_sel = [m[0] for m in meses if m[1] == mes_nome_sel][0]
+
+    dados = export_service.get_dados_escala(ano_sel, mes_sel)
+
+    if not dados:
+        st.warning("Nenhum dado encontrado para exportar.")
+        return
+
+    st.success(f"✅ {len(dados)} registros prontos para exportação")
+
+    with st.expander("👁️ Pré-visualizar dados"):
+        st.dataframe(pd.DataFrame(dados).head(20), use_container_width=True)
+
+    st.markdown("---")
+    st.markdown("#### Escolha o formato:")
+
+    nome_base = f"escala_{ano_sel}_{mes_sel:02d}" if ano_sel else "escala_completa"
+
+    col_json, col_csv, col_xlsx = st.columns(3)
+
+    with col_json:
+        st.download_button(
+            label="📄 JSON",
+            data=export_service.to_json(dados),
+            file_name=f"{nome_base}.json",
+            mime="application/json",
+            use_container_width=True
+        )
+
+    with col_csv:
+        st.download_button(
+            label="📊 CSV",
+            data=export_service.to_csv(dados),
+            file_name=f"{nome_base}.csv",
+            mime="text/csv",
+            use_container_width=True
+        )
+
+    with col_xlsx:
+        st.download_button(
+            label="📗 XLSX",
+            data=export_service.to_xlsx(dados),
+            file_name=f"{nome_base}.xlsx",
+            mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            use_container_width=True
+        )
+
+
+# ============================================
+# ABA: IMPORTAÇÃO
+# ============================================
+def aba_importacao():
+    st.markdown("### 📥 Importar Escala (Restaurar Backup)")
+    st.caption(
+        "⚠️ **Atenção:** A importação **substitui** todos os turnos existentes."
+    )
+
+    arquivo = st.file_uploader("Selecione o JSON de backup", type=["json"])
+
+    if arquivo:
+        try:
+            dados_importados = json.loads(arquivo.read().decode("utf-8"))
+        except Exception as e:
+            st.error(f"❌ Erro ao ler o JSON: {e}")
+            return
+
+        valido, msg = export_service.validar_importacao(dados_importados)
+        if not valido:
+            st.error(f"❌ {msg}")
+            return
+
+        st.success(f"✅ {len(dados_importados)} turnos encontrados no arquivo")
+
+        with st.expander("👁️ Pré-visualizar dados"):
+            st.dataframe(pd.DataFrame(dados_importados).head(20), use_container_width=True)
+
+        st.markdown("---")
+        st.warning(
+            "⚠️ **Confirmação necessária:** Todos os turnos existentes "
+            "serão **APAGADOS** e substituídos pelos do arquivo."
+        )
+
+        confirmar = st.checkbox(
+            "Confirmo que quero substituir TODOS os turnos existentes"
+        )
+
+        if confirmar:
+            if st.button("🔄 Importar e Substituir", type="primary"):
+                with st.spinner("Importando dados..."):
+                    try:
+                        inseridos = export_service.importar(dados_importados)
+                        get_escalas_mes.clear()
+                        st.success(f"✅ {inseridos} turnos importados com sucesso!")
+                        st.balloons()
+                    except Exception as e:
+                        st.error(f"❌ Erro na importação: {e}")
 
 if __name__ == "__main__":
     main()

@@ -103,29 +103,62 @@ class SupabaseRepository:
     def remover_escala(self, escala_id: str):
         self.conn.table("escalas").delete().eq("id", escala_id).execute()
 
+    def listar_todas_escalas(self) -> List[Dict]:
+        """Lista TODAS as escalas (para exportação completa)"""
+        response = self.conn.table("escalas").select("*").execute()
+        return response.data if response.data else []
+
     # ============================================
-    # OCORRÊNCIAS
+    # FÉRIAS
     # ============================================
 
-    def adicionar_ocorrencia(self, dados: dict):
+    def adicionar_ferias(self, dados: dict) -> str:
+        """Adiciona um período de férias"""
+        import uuid
         if not dados.get("id"):
             dados["id"] = str(uuid.uuid4())[:8]
-        self.conn.table("ocorrencias").insert(dados).execute()
+        self.conn.table("ferias").insert(dados).execute()
         return dados["id"]
 
-    def listar_ocorrencias_do_mes(self, ano: int, mes: int) -> List[Dict]:
-        inicio = f"{ano}-{mes:02d}-01"
-        ultimo_dia = monthrange(ano, mes)[1]
-        fim = f"{ano}-{mes:02d}-{ultimo_dia:02d}"
-
+    def listar_ferias_por_trabalhador(self, trabalhador_id: str) -> List[Dict]:
+        """Lista férias de um trabalhador"""
         response = (
-            self.conn.table("ocorrencias").select("*")
-            .gte("data", inicio).lte("data", fim).execute()
+            self.conn.table("ferias")
+            .select("*")
+            .eq("trabalhador_id", trabalhador_id)
+            .order("data_inicio")
+            .execute()
         )
         return response.data if response.data else []
 
-    def remover_ocorrencia(self, ocorrencia_id: str):
-        self.conn.table("ocorrencias").delete().eq("id", ocorrencia_id).execute()
+    def listar_ferias_por_ano(self, ano: int) -> List[Dict]:
+        """Lista todas as férias de um ano de competência"""
+        response = (
+            self.conn.table("ferias")
+            .select("*")
+            .eq("ano_competencia", ano)
+            .order("data_inicio")
+            .execute()
+        )
+        return response.data if response.data else []
+
+    def atualizar_ferias(self, ferias_id: str, **campos):
+        """Atualiza um período de férias"""
+        self.conn.table("ferias").update(campos).eq("id", ferias_id).execute()
+
+    def buscar_ferias(self, ferias_id: str) -> Optional[Dict]:
+        """Busca um período de férias por ID"""
+        response = (
+            self.conn.table("ferias")
+            .select("*")
+            .eq("id", ferias_id)
+            .execute()
+        )
+        return response.data[0] if response.data else None
+
+    def remover_ferias(self, ferias_id: str):
+        """Remove um período de férias"""
+        self.conn.table("ferias").delete().eq("id", ferias_id).execute()
 
     # ============================================
     # DIAS ESPECIAIS (atualizado)
