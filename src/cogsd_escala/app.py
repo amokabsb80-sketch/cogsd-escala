@@ -826,7 +826,7 @@ def aba_escala():
     st.markdown(
         "<div style='display:flex; gap:15px; justify-content:center; "
         "font-size:0.9em; color:#555; margin-top:12px; flex-wrap:wrap;'>"
-        "<div>❌ Falta</div>"
+        "<div>🚫 Falta</div>"
         "<div>🏥 Lic. médica</div>"
         "<div>📋 Lic. pessoal</div>"
         "<div>🏖️ Férias</div>"
