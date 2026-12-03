@@ -111,6 +111,50 @@ st.markdown("""
     .stApp { background: linear-gradient(135deg, #f5f7fa, #e4e8eb); }
     .header-title { text-align:center; color:#2c3e50; font-size:2.5em; font-weight:bold; margin-bottom:0; }
     .header-subtitle { text-align:center; color:#7f8c8d; font-size:1.1em; margin-top:0; }
+    /* ============================================
+       DIA ATUAL - DESTAQUE COM ANIMAÇÃO
+       ============================================ */
+    @keyframes pulse-dia-hoje {
+        0%, 100% {
+            outline-color: #00E5FF;
+            box-shadow: 0 0 0 0 rgba(0, 229, 255, 0.7),
+                        0 0 20px 4px rgba(0, 229, 255, 0.4);
+        }
+        50% {
+            outline-color: #7FFF00;
+            box-shadow: 0 0 0 6px rgba(127, 255, 0, 0.3),
+                        0 0 30px 8px rgba(127, 255, 0, 0.5);
+        }
+    }
+    
+    .dia-hoje {
+        outline: 4px solid #00E5FF !important;
+        outline-offset: 3px !important;
+        animation: pulse-dia-hoje 2s ease-in-out infinite !important;
+        transform: scale(1.03);
+        position: relative;
+        z-index: 10;
+    }
+    
+    .dia-hoje .badge-hoje {
+        position: absolute;
+        top: -10px;
+        right: -8px;
+        background: linear-gradient(135deg, #00E5FF, #7FFF00);
+        color: #000;
+        font-size: 0.65em;
+        font-weight: bold;
+        padding: 3px 8px;
+        border-radius: 10px;
+        box-shadow: 0 2px 8px rgba(0,0,0,0.3);
+        z-index: 11;
+        animation: pulse-badge 2s ease-in-out infinite;
+    }
+    
+    @keyframes pulse-badge {
+        0%, 100% { transform: scale(1); }
+        50% { transform: scale(1.1); }
+    }
     .card { background:white; border-radius:12px; padding:15px; margin:8px 0;
             box-shadow:0 2px 8px rgba(0,0,0,0.1); border-left:5px solid; }
 </style>
@@ -305,9 +349,16 @@ def aba_escala():
                     bg = "#ffffff"
                     border = "#bdc3c7"
 
+                # Verifica se é o dia de hoje
+                is_hoje = (dia_info['data'] == date.today())
+                classe_hoje = "dia-hoje" if is_hoje else ""
+                badge_hoje = '<div class="badge-hoje">HOJE</div>' if is_hoje else ""
+
                 card_html = (
-                    f'<div style="background:{bg};border-left:4px solid {border};'
+                    f'<div class="{classe_hoje}" '
+                    f'style="background:{bg};border-left:4px solid {border};'
                     f'border-radius:8px;padding:8px;margin:4px 0;min-height:100px;">'
+                    f'{badge_hoje}'
                     f'<div style="font-weight:bold;font-size:1.1em;color:#2c3e50;">'
                     f'{dia_info["dia"]}</div>'
                     f'<div style="color:#7f8c8d;font-size:0.75em;margin-bottom:5px;">'
@@ -329,19 +380,62 @@ def aba_escala():
                         f'{dia_especial["tipo"]}</div>'
                     )
 
-                # Turnos
+                # Turnos com cor do trabalhador + ocorrência (se houver)
                 for e in escalas_dia:
-                    trab = todos_dict.get(e["trabalhador_id"])
+                    trab = trabalhadores_dict.get(e["trabalhador_id"])
                     if trab:
                         turno_txt = e.get("turno") or "Diurno"
                         cor_trab = trab.get("cor", "#3498db")
+                        ocorrencia = e.get("ocorrencia")
+
+                        # Emoji e cor de destaque por ocorrência
+                        emoji_ocorr = ""
+                        badge_cor = ""
+                        if ocorrencia == "Falta sem justificativa":
+                            emoji_ocorr = "❌"
+                            badge_cor = "#c0392b"
+                        elif ocorrencia == "Licença médica":
+                            emoji_ocorr = "🏥"
+                            badge_cor = "#e74c3c"
+                        elif ocorrencia == "Licença pessoal":
+                            emoji_ocorr = "📋"
+                            badge_cor = "#e67e22"
+                        elif ocorrencia == "Usufruto do Banco de Horas":
+                            emoji_ocorr = "⏰"
+                            badge_cor = "#f39c12"
+                        elif ocorrencia == "Feriado":
+                            emoji_ocorr = "🎉"
+                            badge_cor = "#27ae60"
+                        elif ocorrencia == "Ponto facultativo":
+                            emoji_ocorr = "🎊"
+                            badge_cor = "#f1c40f"
+                        elif ocorrencia == "PEPS":
+                            emoji_ocorr = "📝"
+                            badge_cor = "#9b59b6"
+                        elif ocorrencia == "Outros":
+                            emoji_ocorr = "📌"
+                            badge_cor = "#95a5a6"
+                        # Se for None (dia normal), não tem emoji
+
                         card_html += (
                             f'<div style="background:{cor_trab};color:white;'
                             f'border-radius:5px;padding:3px 6px;margin:2px 0;'
-                            f'font-size:0.7em;">{trab["nome"][:15]} ({turno_txt[:7]})</div>'
+                            f'font-size:0.7em;display:flex;justify-content:space-between;'
+                            f'align-items:center;">'
+                            f'<span>{trab["nome"][:12]} ({turno_txt[:7]})</span>'
                         )
 
-                card_html += '</div>'
+                        # Adiciona badge da ocorrência (se houver)
+                        if emoji_ocorr:
+                            card_html += (
+                                f'<span style="background:{badge_cor}; '
+                                f'padding:1px 5px; border-radius:3px; '
+                                f'font-size:0.85em; font-weight:bold;" '
+                                f'title="{ocorrencia}">'
+                                f'{emoji_ocorr}</span>'
+                            )
+
+                        card_html += '</div>'
                 st.markdown(card_html, unsafe_allow_html=True)
 
                 # Botões (admin/editor)
@@ -358,15 +452,30 @@ def aba_escala():
                                 turnos_opcoes = ["Manhã", "Tarde", "Diurno"]
                                 turno = st.selectbox("Turno", turnos_opcoes, key=f"turno_{data_str}")
 
-                                if st.button("Confirmar", key=f"btn_add_{data_str}"):
-                                    # Verificação de segurança
-                                    if not is_admin():
-                                        usuario = get_usuario_logado()
-                                        if usuario.get("trabalhador_id") != trab_id:
-                                            st.error("⛔ Você só pode se alocar a si mesmo!")
-                                            st.stop()
+                                # ============================================
+                                # OCORRÊNCIA (opcional - para Art. 12)
+                                # ============================================
+                                st.markdown("**Ocorrência do dia:**")
+                                ocorrencias_opcoes = [
+                                    "Nenhuma (dia normal)",
+                                    "Licença médica",
+                                    "Licença pessoal",
+                                    "Usufruto do Banco de Horas",
+                                    "Outros",
+                                ]
+                                ocorrencia_sel = st.selectbox(
+                                    "Ocorrência",
+                                    ocorrencias_opcoes,
+                                    key=f"ocorr_{data_str}",
+                                    help=(
+                                        "Ocorrências como Licença, Afastamento, Férias, etc. "
+                                        "são exceções do Art. 12 (§3º III) e não contam "
+                                        "no limite de 50% de remotos."
+                                    )
+                                )
+                                ocorrencia = None if ocorrencia_sel.startswith("Nenhuma") else ocorrencia_sel
 
-                                    # Verifica se já existe
+                                if st.button("Confirmar", key=f"btn_add_{data_str}"):
                                     existe = any(e["trabalhador_id"] == trab_id for e in escalas_dia)
                                     if existe:
                                         st.error("Já está escalado neste dia!")
@@ -375,7 +484,7 @@ def aba_escala():
                                             "data": data_str,
                                             "trabalhador_id": trab_id,
                                             "turno": None if turno == "Diurno" else turno,
-                                            "regime": "presencial",
+                                            "ocorrencia": ocorrencia,
                                         }
                                         novo_id = repo.adicionar_escala(dados)
                                         log_async("INSERT", "escalas", novo_id, dados_novos=dados)
@@ -417,23 +526,22 @@ def aba_escala():
                                             unsafe_allow_html=True
                                         )
 
-    # Legenda
-    st.markdown("---")
+    # Legenda de ocorrências
     st.markdown(
-        "<div style='display:flex; gap:20px; justify-content:center; "
-        "font-size:0.85em; color:#555;'>"
-        "<div><span style='display:inline-block; width:14px; height:14px; "
-        "background:#4caf50; border-radius:50%; vertical-align:middle; "
-        "margin-right:6px;'></span>Feriado</div>"
-        "<div><span style='display:inline-block; width:14px; height:14px; "
-        "background:#ffc107; border-radius:50%; vertical-align:middle; "
-        "margin-right:6px;'></span>Ponto Facultativo</div>"
-        "<div><span style='display:inline-block; width:14px; height:14px; "
-        "background:#e74c3c; border-radius:50%; vertical-align:middle; "
-        "margin-right:6px;'></span>Fim de semana</div>"
+        "<div style='display:flex; gap:15px; justify-content:center; "
+        "font-size:0.8em; color:#555; margin-top:10px; flex-wrap:wrap;'>"
+        "<div>🏥 Lic. médica</div>"
+        "<div>📋 Lic. pessoal</div>"
+        "<div>⏰ Usufruto BH</div>"
+        "<div>📌 Outros</div>"
         "</div>",
         unsafe_allow_html=True
     )
+    st.caption(
+        "💡 Ocorrências (Licença, Férias, PEPS, etc.) são exceções do Art. 12 "
+        "(§3º III) e não contam no limite de 50% de remotos."
+    )
+
 
 
 # ============================================

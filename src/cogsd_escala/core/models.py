@@ -41,7 +41,7 @@ class Escala:
     data: date
     trabalhador_id: str
     turno: Optional[str] = None               # Manhã, Tarde, ou None (Diurno)
-    regime: str = "presencial"                # presencial, hibrido, remoto
+    ocorrencia: Optional[str] = None          # ← NOVO (None = dia normal)
     observacoes: str = ""
 
 
