@@ -340,6 +340,7 @@ def modal_adicionar_turno(dia_info, trabalhadores_dict, data_str, mes, ano, esca
             st.error("⚠️ Selecione pelo menos um dia!")
             return
 
+    with st.spinner(f"⏳ Adicionando {len(dias_selecionados)} dia(s)..."):
         inseridos = 0
         erros = []
 
@@ -519,11 +520,10 @@ def aba_escala():
                 dia_especial = dias_especiais_set.get(data_str_iso)
 
                 # ============================================
-                # 1º: CALCULA O PERCENTUAL (antes de usar no card)
+                # CALCULA O PERCENTUAL
                 # ============================================
                 percentual = None
 
-                # Separa turnos: normais (primeiro) vs ocorrência (depois)
                 turnos_normais = []
                 turnos_ocorrencia = []
 
@@ -539,8 +539,6 @@ def aba_escala():
 
                 turnos_ordenados = turnos_normais + turnos_ocorrencia
 
-                # Cálculo do percentual
-                # Denominador: total de ativos MENOS exceções no dia
                 excecoes_no_dia = 0
                 for e in escalas_dia:
                     if e.get("ocorrencia") in {
@@ -549,28 +547,6 @@ def aba_escala():
                     }:
                         excecoes_no_dia += 1
 
-                denominador = total_trabalhadores_ativos - excecoes_no_dia
-                numerador = len(turnos_normais)
-
-                if denominador > 0:
-                    percentual = (numerador / denominador) * 100
-
-                # ============================================
-                # CÁLCULO DO PERCENTUAL
-                # Numerador: trabalhadores em dia normal
-                # Denominador: total de trabalhadores ativos MENOS os que
-                #              estão com ocorrência de exceção NO DIA
-                # ============================================
-                # Conta quantos estão em exceção (férias, licença, etc.) hoje
-                excecoes_no_dia = 0
-                for e in escalas_dia:
-                    if e.get("ocorrencia") in {
-                        "Férias", "Licença médica", "Licença pessoal",
-                        "Usufruto do Banco de Horas", "PEPS", "Outros",
-                    }:
-                        excecoes_no_dia += 1
-
-                # Denominador: total de ativos - exceções no dia
                 denominador = total_trabalhadores_ativos - excecoes_no_dia
                 numerador = len(turnos_normais)
 
@@ -741,188 +717,111 @@ def aba_escala():
                 if is_editor():
                     col_add, col_rm = st.columns(2)
                     with col_add:
-                        if st.button("➕", key=f"btn_abrir_{data_str}"):
-                            modal_adicionar_turno(
-                                dia_info, trabalhadores_dict, data_str,
-                                mes, ano, escalas_por_data
-                            )
+                        with st.popover("➕"):
                             st.markdown(f"**{dia_info['data_formatada']}**")
-                            if trabalhadores_dict:
+
+                            if not trabalhadores_dict:
+                                st.warning("Cadastre trabalhadores primeiro!")
+                            else:
                                 nomes = sorted([t["nome"] for t in trabalhadores_dict.values()])
                                 trab_nome = st.selectbox("Trabalhador", nomes, key=f"add_{data_str}")
                                 trab_id = [tid for tid, t in trabalhadores_dict.items() if t["nome"] == trab_nome][0]
 
-                                # ============================================
-                                # OCORRÊNCIA
-                                # ============================================
-                                st.markdown("**Ocorrência do dia:**")
-                                ocorrencias_opcoes = [
-                                    "Nenhuma (dia normal)",
-                                    "Falta sem justificativa",
-                                    "Licença médica",
-                                    "Licença pessoal",
-                                    "Férias",
-                                    "Plantão",
-                                    "Usufruto do Banco de Horas",
-                                    "PEPS",
-                                    "Outros",
-                                ]
                                 ocorrencia_sel = st.selectbox(
                                     "Ocorrência",
-                                    ocorrencias_opcoes,
-                                    key=f"ocorr_{data_str}",
-                                    help=(
-                                        "Ocorrências como Licença, Férias, PEPS, etc. "
-                                        "são exceções do Art. 12 (§3º III) e não contam "
-                                        "no limite de 50% de remotos."
-                                    )
+                                    [
+                                        "Nenhuma (dia normal)",
+                                        "Falta sem justificativa",
+                                        "Licença médica",
+                                        "Licença pessoal",
+                                        "Plantão",
+                                        "Usufruto do Banco de Horas",
+                                        "PEPS",
+                                        "Outros",
+                                    ],
+                                    key=f"ocorr_{data_str}"
                                 )
                                 ocorrencia = None if ocorrencia_sel.startswith("Nenhuma") else ocorrencia_sel
 
-                                # ============================================
-                                # TURNO (só se não houver ocorrência OU se for Plantão)
-                                # ============================================
-                                turnos_opcoes = ["Manhã", "Tarde", "Diurno"]
+                                turno = None
                                 if ocorrencia is None or ocorrencia == "Plantão":
                                     turno = st.selectbox(
                                         "Turno",
-                                        turnos_opcoes,
+                                        ["Manhã", "Tarde", "Diurno"],
                                         key=f"turno_normal_{data_str}"
                                     )
-                                else:
-                                    turno = None
 
-                                # ============================================
-                                # REPLICAR PARA OUTROS DIAS DA SEMANA
-                                # ============================================
                                 st.markdown("---")
-                                st.markdown("**📅 Replicar para outros dias da semana:**")
-                                st.caption("Marque os dias que devem receber esta mesma escala.")
+                                st.markdown("**📅 Replicar:**")
 
-                                dias_semana_abrev = ["Seg", "Ter", "Qua", "Qui", "Sex", "Sáb", "Dom"]
-                                dias_semana_nomes = ["Segunda", "Terça", "Quarta", "Quinta", "Sexta", "Sábado",
-                                                     "Domingo"]
-
+                                dias_semana_abrev = ["Seg", "Ter", "Qua", "Qui", "Sex"]
                                 data_atual_obj = dia_info['data']
                                 inicio_semana = data_atual_obj - timedelta(days=data_atual_obj.weekday())
 
                                 dias_selecionados = []
-                                cols_dias = st.columns(7)
+                                cols_dias = st.columns(5)
 
-                                for i in range(7):
+                                for i in range(5):
                                     dia_rep = inicio_semana + timedelta(days=i)
                                     dia_iso_rep = dia_rep.isoformat()
 
-                                    # ============================================
-                                    # OTIMIZAÇÃO: só consulta o banco se estiver no mês atual
-                                    # (para outros meses, verifica apenas ao confirmar)
-                                    # ============================================
                                     if dia_rep.month == mes and dia_rep.year == ano:
                                         escalas_rep = escalas_por_data.get(dia_iso_rep, [])
-                                        ja_existe = any(
-                                            e["trabalhador_id"] == trab_id
-                                            for e in escalas_rep
-                                        )
+                                        ja_existe = any(e["trabalhador_id"] == trab_id for e in escalas_rep)
                                     else:
-                                        ja_existe = False  # Será verificado ao confirmar
+                                        ja_existe = False
 
                                     with cols_dias[i]:
                                         marcado_padrao = (dia_rep == data_atual_obj) and not ja_existe
                                         label = f"{'🔴 ' if ja_existe else ''}{dias_semana_abrev[i]}"
 
-                                        if st.checkbox(
-                                                label,
-                                                value=marcado_padrao,
-                                                key=f"replicar_{data_str}_{i}",
-                                                help=(
-                                                        f"{dias_semana_nomes[i]} {dia_rep.strftime('%d/%m/%Y')}"
-                                                        + (" — Já existe" if ja_existe else "")
-                                                )
-                                        ):
+                                        if st.checkbox(label, value=marcado_padrao, key=f"replicar_{data_str}_{i}"):
                                             dias_selecionados.append(dia_rep)
 
-                                st.caption("🔴 = dia já possui este trabalhador (não será duplicado)")
-
-                                # ============================================
-                                # CONFIRMAR
-                                # ============================================
                                 if st.button("Confirmar", key=f"btn_add_{data_str}", type="primary"):
                                     if not dias_selecionados:
-                                        st.session_state["msg_escala"] = {
-                                            "tipo": "error",
-                                            "texto": "⚠️ Selecione pelo menos um dia!"
-                                        }
-                                        st.rerun()
+                                        st.error("⚠️ Selecione pelo menos um dia!")
                                     else:
-                                        inseridos = 0
-                                        erros = []
+                                        with st.spinner("⏳ Adicionando..."):
+                                            inseridos = 0
+                                            erros = []
 
-                                        for dia_rep in dias_selecionados:
-                                            dia_iso_rep = dia_rep.isoformat()
+                                            for dia_rep in dias_selecionados:
+                                                dia_iso_rep = dia_rep.isoformat()
 
-                                            # Verifica duplicidade (sempre do banco ao confirmar)
-                                            try:
-                                                escalas_dia_rep = repo.listar_escalas_por_data(dia_rep)
-                                            except Exception:
-                                                escalas_dia_rep = []
+                                                try:
+                                                    escalas_dia_rep = repo.listar_escalas_por_data(dia_rep)
+                                                except Exception:
+                                                    escalas_dia_rep = []
 
-                                            existe = any(
-                                                e["trabalhador_id"] == trab_id
-                                                for e in escalas_dia_rep
-                                            )
+                                                if any(e["trabalhador_id"] == trab_id for e in escalas_dia_rep):
+                                                    erros.append(dia_rep.strftime('%d/%m'))
+                                                    continue
 
-                                            if existe:
-                                                erros.append(dia_rep.strftime('%d/%m'))
-                                                continue
+                                                dados = {
+                                                    "data": dia_iso_rep,
+                                                    "trabalhador_id": trab_id,
+                                                    "turno": None if (turno is None or turno == "Diurno") else turno,
+                                                    "ocorrencia": ocorrencia,
+                                                }
+                                                novo_id = repo.adicionar_escala(dados)
+                                                log_async("INSERT", "escalas", novo_id, dados_novos=dados)
+                                                inseridos += 1
 
-                                            dados = {
-                                                "data": dia_iso_rep,
-                                                "trabalhador_id": trab_id,
-                                                "turno": None if (turno is None or turno == "Diurno") else turno,
-                                                "ocorrencia": ocorrencia,
-                                            }
-                                            novo_id = repo.adicionar_escala(dados)
-                                            log_async("INSERT", "escalas", novo_id, dados_novos=dados)
-                                            inseridos += 1
+                                            get_escalas_mes.clear()
 
-                                        get_escalas_mes.clear()
-
-                                        # ============================================
-                                        # SALVA MENSAGEM NA SESSÃO (exibe fora do popover)
-                                        # ============================================
-                                        if inseridos > 0 and not erros:
+                                        if inseridos > 0:
                                             st.session_state["msg_escala"] = {
                                                 "tipo": "success",
                                                 "texto": f"✅ {inseridos} dia(s) adicionado(s)!"
                                             }
-                                        elif inseridos > 0 and erros:
+                                        if erros:
                                             st.session_state["msg_escala"] = {
                                                 "tipo": "warning",
-                                                "texto": f"✅ {inseridos} adicionado(s). ⚠️ Já existiam: {', '.join(erros)}"
+                                                "texto": f"⚠️ Já existiam: {', '.join(erros)}"
                                             }
-                                        elif erros:
-                                            st.session_state["msg_escala"] = {
-                                                "tipo": "error",
-                                                "texto": f"⚠️ Nenhum adicionado. Já existiam: {', '.join(erros)}"
-                                            }
-
-                                        # ============================================
-                                        # LIMPA ESTADOS DOS WIDGETS (força reset)
-                                        # ============================================
-                                        chaves_para_remover = []
-                                        for k in list(st.session_state.keys()):
-                                            if k.startswith(f"replicar_{data_str}_"):
-                                                chaves_para_remover.append(k)
-                                            elif k in [f"add_{data_str}", f"ocorr_{data_str}",
-                                                       f"turno_normal_{data_str}"]:
-                                                chaves_para_remover.append(k)
-
-                                        for k in chaves_para_remover:
-                                            del st.session_state[k]
 
                                         st.rerun()
-                            else:
-                                st.warning("Cadastre trabalhadores primeiro!")
                     with col_rm:
                         if escalas_dia:
                             with st.popover("🗑️"):
