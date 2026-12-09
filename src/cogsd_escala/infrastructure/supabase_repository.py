@@ -108,6 +108,17 @@ class SupabaseRepository:
         response = self.conn.table("escalas").select("*").execute()
         return response.data if response.data else []
 
+    def limpar_escalas_periodo(self, data_inicio, data_fim) -> int:
+        """Remove escalas num período (não apaga o resto)"""
+        response = (
+            self.conn.table("escalas")
+            .delete()
+            .gte("data", data_inicio.isoformat())
+            .lte("data", data_fim.isoformat())
+            .execute()
+        )
+        return len(response.data) if response.data else 0
+
     # ============================================
     # FÉRIAS
     # ============================================
@@ -159,6 +170,35 @@ class SupabaseRepository:
     def remover_ferias(self, ferias_id: str):
         """Remove um período de férias"""
         self.conn.table("ferias").delete().eq("id", ferias_id).execute()
+
+    def listar_todas_ferias(self) -> List[Dict]:
+        """Lista TODAS as férias (para reconciliação)"""
+        response = self.conn.table("ferias").select("*").execute()
+        return response.data if response.data else []
+
+    def listar_escalas_por_ocorrencia(self, ocorrencia: str) -> List[Dict]:
+        """Lista todas as escalas com uma ocorrência específica"""
+        response = (
+            self.conn.table("escalas")
+            .select("*")
+            .eq("ocorrencia", ocorrencia)
+            .execute()
+        )
+        return response.data if response.data else []
+
+    def remover_ferias_do_trabalhador_periodo(self, trabalhador_id: str,
+                                              data_inicio, data_fim) -> int:
+        """Remove TODAS as entradas de 'Férias' de um trabalhador no período (DELETE direto)"""
+        response = (
+            self.conn.table("escalas")
+            .delete()
+            .eq("trabalhador_id", trabalhador_id)
+            .eq("ocorrencia", "Férias")
+            .gte("data", data_inicio.isoformat())
+            .lte("data", data_fim.isoformat())
+            .execute()
+        )
+        return len(response.data) if response.data else 0
 
     # ============================================
     # DIAS ESPECIAIS (atualizado)

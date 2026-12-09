@@ -78,14 +78,52 @@ class ExportService:
 
         return True, "OK"
 
-    def importar(self, dados: List[Dict]) -> int:
-        """Importa (substitui) todas as escalas"""
-        # Limpa tudo
-        self.repo.limpar_tudo()
+    def importar(self, dados: List[Dict], modo: str = "substituir_tudo") -> dict:
+        """
+        Importa escalas com 3 modos:
+        - "substituir_tudo": apaga TUDO e insere
+        - "substituir_periodo": remove apenas o período do arquivo e insere
+        - "adicionar": mantém o que existe, adiciona só o que falta
+        """
+        if not dados:
+            return {"inseridos": 0, "removidos": 0, "pulados": 0}
 
-        # Insere os novos
+        # Detecta o período do arquivo
+        datas = [item["data"] for item in dados if item.get("data")]
+        data_min = min(datas)
+        data_max = max(datas)
+
+        removidos = 0
         inseridos = 0
+        pulados = 0
+
+        if modo == "substituir_tudo":
+            # Apaga tudo
+            todas = self.repo.listar_todas_escalas() if hasattr(self.repo, "listar_todas_escalas") else []
+            removidos = len(todas)
+            self.repo.limpar_tudo()
+
+        elif modo == "substituir_periodo":
+            # Remove apenas o período
+            removidos = self.repo.limpar_escalas_periodo(data_min, data_max)
+
+        # modo "adicionar" não remove nada
+
+        # Insere os dados
         for item in dados:
+            # Se for "adicionar", verifica duplicidade
+            if modo == "adicionar":
+                try:
+                    existentes = self.repo.listar_escalas_por_data(item["data"])
+                    if any(
+                            e["trabalhador_id"] == item["trabalhador_id"]
+                            for e in existentes
+                    ):
+                        pulados += 1
+                        continue
+                except Exception:
+                    pass
+
             novo = {
                 "data": item["data"],
                 "trabalhador_id": item["trabalhador_id"],
@@ -95,4 +133,10 @@ class ExportService:
             self.repo.adicionar_escala(novo)
             inseridos += 1
 
-        return inseridos
+        return {
+            "inseridos": inseridos,
+            "removidos": removidos,
+            "pulados": pulados,
+            "data_min": data_min,
+            "data_max": data_max,
+        }

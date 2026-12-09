@@ -91,29 +91,41 @@ class FeriasService:
     def atualizar(self, ferias_id: str, trabalhador_id: str = None,
                   data_inicio: date = None, data_fim: date = None,
                   **campos):
-        """
-        Atualiza um período de férias e re-sincroniza a escala.
-        Se as datas mudaram, remove as entradas antigas e cria as novas.
-        """
-        # Busca o registro antigo para saber as datas anteriores
+        """Atualiza um período de férias e re-sincroniza a escala"""
         ferias_antigas = self.repo.buscar_ferias(ferias_id)
 
         if not ferias_antigas:
             raise ValueError(f"Férias {ferias_id} não encontrada")
 
-        # Atualiza o registro
+        # ============================================
+        # CORREÇÃO: inclui as datas no dict de campos
+        # (senão a tabela `ferias` não é atualizada)
+        # ============================================
+        if data_inicio:
+            campos["data_inicio"] = data_inicio.isoformat()
+        if data_fim:
+            campos["data_fim"] = data_fim.isoformat()
+
+        # Recalcula dias se as datas mudaram
+        if data_inicio and data_fim:
+            campos["dias"] = (data_fim - data_inicio).days + 1
+
+        # Atualiza o registro no banco
         self.repo.atualizar_ferias(ferias_id, **campos)
 
-        # Se as datas mudaram, re-sincroniza a escala
+        # Re-sincroniza a escala (se as datas mudaram)
         if data_inicio and data_fim:
-            # Remove entradas antigas da escala
             data_ini_antiga = date.fromisoformat(ferias_antigas["data_inicio"])
             data_fim_antiga = date.fromisoformat(ferias_antigas["data_fim"])
             trab_id = trabalhador_id or ferias_antigas["trabalhador_id"]
 
-            self.remover_da_escala(trab_id, data_ini_antiga, data_fim_antiga)
+            # Remove no período expandido (min → max)
+            data_min = min(data_ini_antiga, data_inicio)
+            data_max = max(data_fim_antiga, data_fim)
 
-            # Adiciona as novas
+            self.remover_da_escala(trab_id, data_min, data_max)
+
+            # Re-sincroniza com as novas datas
             self.sincronizar_com_escala(trab_id, data_inicio, data_fim)
 
     def sincronizar_com_escala(self, trabalhador_id: str, data_inicio: date,
@@ -153,28 +165,10 @@ class FeriasService:
 
     def remover_da_escala(self, trabalhador_id: str, data_inicio: date,
                           data_fim: date) -> int:
-        """
-        Remove entradas de escala (Férias) no período.
-
-        Returns:
-            Número de dias removidos
-        """
-        from datetime import timedelta
-
-        dias_removidos = 0
-        dia_corrente = data_inicio
-
-        while dia_corrente <= data_fim:
-            escalas_dia = self.repo.listar_escalas_por_data(dia_corrente)
-            for e in escalas_dia:
-                if (e["trabalhador_id"] == trabalhador_id
-                        and e.get("ocorrencia") == "Férias"):
-                    self.repo.remover_escala(e["id"])
-                    dias_removidos += 1
-
-            dia_corrente += timedelta(days=1)
-
-        return dias_removidos
+        """Remove TODAS as entradas de 'Férias' do trabalhador no período (DELETE direto)"""
+        return self.repo.remover_ferias_do_trabalhador_periodo(
+            trabalhador_id, data_inicio, data_fim
+        )
 
     def remover(self, ferias_id: str):
         """Remove um período de férias e limpa a escala"""
@@ -201,3 +195,47 @@ class FeriasService:
         # Remove o registro de férias
         self.repo.remover_ferias(ferias_id)
         print(f"🔵 DEBUG: Férias {ferias_id} removidas do banco")
+
+    def reconciliar_ferias(self) -> dict:
+        """
+        Remove entradas de 'Férias' na tabela escalas que NÃO têm
+        correspondência na tabela ferias (dados órfãos).
+
+        Returns:
+            Dict com estatísticas
+        """
+        from datetime import timedelta
+
+        # Pega todas as férias cadastradas
+        todas_ferias = self.repo.listar_todas_ferias()
+
+        # Cria um set de (trabalhador_id, data) válidos
+        datas_validas = set()
+        for f in todas_ferias:
+            data_ini = date.fromisoformat(f["data_inicio"])
+            data_fim = date.fromisoformat(f["data_fim"])
+            dia = data_ini
+            while dia <= data_fim:
+                datas_validas.add((f["trabalhador_id"], dia.isoformat()))
+                dia += timedelta(days=1)
+
+        # Busca todas as entradas de 'Férias' na escala
+        escalas_ferias = self.repo.listar_escalas_por_ocorrencia("Férias")
+
+        # Remove as que NÃO estão em datas_validas
+        removidas = 0
+        mantidas = 0
+        for e in escalas_ferias:
+            chave = (e["trabalhador_id"], e["data"])
+            if chave in datas_validas:
+                mantidas += 1
+            else:
+                self.repo.remover_escala(e["id"])
+                removidas += 1
+
+        return {
+            "total_escalas_ferias": len(escalas_ferias),
+            "total_ferias_cadastradas": len(todas_ferias),
+            "removidas": removidas,
+            "mantidas": mantidas,
+        }

@@ -4,6 +4,7 @@
 import streamlit as st
 from datetime import date, datetime, timedelta
 import pandas as pd
+import json
 import uuid
 
 # Imports do projeto
@@ -147,7 +148,7 @@ st.markdown("""
     }
     
     .meu-turno {
-        outline: 2px solid #FFD700 !important;
+        outline: 2px solid #7FFF00 !important;
         outline-offset: 1px !important;
         animation: pulse-meu-nome 1.5s ease-in-out infinite !important;
         font-weight: bold !important;
@@ -155,7 +156,7 @@ st.markdown("""
     
     .meu-turno::after {
         content: " 👈";
-        font-size: 0.9em;
+        font-size: 1.0em;
     }
     
     .dia-hoje {
@@ -1449,6 +1450,31 @@ def aba_ferias():
                 except ValueError as e:
                     st.error(f"❌ {e}")
 
+    # ============================================
+    # MANUTENÇÃO (apenas admin)
+    # ============================================
+    if is_admin():
+        st.markdown("---")
+        with st.expander("🧹 Manutenção - Limpar férias órfãs"):
+            st.caption(
+                "Remove entradas de 'Férias' na escala que **não têm correspondência** "
+                "na tabela de férias. Use se houver inconsistências (entradas antigas "
+                "que não foram removidas corretamente)."
+            )
+
+            if st.button("🧹 Limpar férias órfãs", type="secondary"):
+                with st.spinner("🔍 Reconciliando..."):
+                    stats = ferias_service.reconciliar_ferias()
+
+                st.success(
+                    f"✅ Reconciliação concluída!\n\n"
+                    f"- **Removidas:** {stats['removidas']} entradas órfãs\n"
+                    f"- **Mantidas:** {stats['mantidas']} entradas válidas\n"
+                    f"- **Total analisado:** {stats['total_escalas_ferias']} entradas de férias"
+                )
+                get_escalas_mes.clear()
+                st.rerun()
+
 # ============================================
 # ABA: USUÁRIOS (admin)
 # ============================================
@@ -1700,7 +1726,121 @@ def aba_logs():
     else:
         st.info("Nenhum log registrado.")
 
+# ============================================
+# ABA: IMPORTAÇÃO
+# ============================================
+def aba_importacao():
+    st.markdown("### 📥 Importar Escala (Restaurar Backup)")
+    st.caption(
+        "⚠️ **Atenção:** A importação **substitui** todos os turnos existentes."
+    )
 
+    arquivo = st.file_uploader("Selecione o JSON de backup", type=["json"])
+
+    if arquivo:
+        try:
+            dados_importados = json.loads(arquivo.read().decode("utf-8"))
+        except Exception as e:
+            st.error(f"❌ Erro ao ler o JSON: {e}")
+            return
+
+        valido, msg = export_service.validar_importacao(dados_importados)
+        if not valido:
+            st.error(f"❌ {msg}")
+            return
+
+        st.success(f"✅ {len(dados_importados)} turnos encontrados no arquivo")
+
+        with st.expander("👁️ Pré-visualizar dados"):
+            st.dataframe(pd.DataFrame(dados_importados).head(20), use_container_width=True)
+
+        st.markdown("---")
+
+        # ============================================
+        # DETECTA O PERÍODO DO ARQUIVO
+        # ============================================
+        datas_arquivo = [item["data"] for item in dados_importados if item.get("data")]
+        if datas_arquivo:
+            data_min = min(datas_arquivo)
+            data_max = max(datas_arquivo)
+            st.info(
+                f"📅 **Período do arquivo:** {data_min} a {data_max} "
+                f"({len(datas_arquivo)} registros)"
+            )
+
+        # ============================================
+        # ESCOLHA DO MODO
+        # ============================================
+        st.markdown("#### ⚙️ Escolha o modo de importação:")
+
+        modo = st.radio(
+            "Modo",
+            [
+                "🔴 Substituir TUDO (apaga todo o banco)",
+                "🟡 Substituir apenas o período do arquivo",
+                "🟢 Adicionar (mesclar — mantém o existente)",
+            ],
+            index=1,  # Padrão: substituir período (mais seguro)
+            key="modo_import"
+        )
+
+        # Descrições
+        if "Substituir TUDO" in modo:
+            st.error(
+                "⚠️ **PERIGO:** TODOS os turnos do banco serão apagados "
+                "(inclusive de outros meses/anos) e substituídos pelos do arquivo."
+            )
+            modo_tecnico = "substituir_tudo"
+            label_confirmar = "Confirmo que quero APAGAR TUDO e substituir"
+            label_botao = "🔴 Importar e Substituir TUDO"
+        elif "Substituir apenas o período" in modo:
+            st.warning(
+                f"⚠️ Serão apagados apenas os turnos do período "
+                f"**{data_min} a {data_max}**, e inseridos os do arquivo. "
+                f"O restante do banco fica intacto."
+            )
+            modo_tecnico = "substituir_periodo"
+            label_confirmar = f"Confirmo que quero substituir o período {data_min} a {data_max}"
+            label_botao = "🟡 Importar e Substituir Período"
+        else:
+            st.info(
+                "ℹ️ Apenas adiciona os turnos do arquivo. "
+                "Os turnos já existentes (mesmo trabalhador e data) serão **ignorados**."
+            )
+            modo_tecnico = "adicionar"
+            label_confirmar = "Confirmo que quero adicionar (mesclar)"
+            label_botao = "🟢 Importar e Adicionar"
+
+        # ============================================
+        # CONFIRMAÇÃO
+        # ============================================
+        confirmar = st.checkbox(label_confirmar, key="confirm_import")
+
+        if confirmar:
+            if st.button(label_botao, type="primary"):
+                with st.spinner("⏳ Importando dados..."):
+                    try:
+                        resultado = export_service.importar(
+                            dados_importados,
+                            modo=modo_tecnico
+                        )
+
+                        get_escalas_mes.clear()
+                        st.cache_data.clear()
+
+                        # Mensagem de sucesso
+                        msg = (
+                            f"✅ Importação concluída!\n\n"
+                            f"- **Removidos:** {resultado['removidos']}\n"
+                            f"- **Inseridos:** {resultado['inseridos']}\n"
+                            f"- **Pulados (já existiam):** {resultado['pulados']}"
+                        )
+                        st.success(msg)
+                        st.balloons()
+
+                    except Exception as e:
+                        st.error(f"❌ Erro na importação: {e}")
+                        
 # ============================================
 # MAIN
 # ============================================
@@ -1717,7 +1857,7 @@ def main():
         tela_troca_senha()
         return
 
-    st.markdown('<h1 class="header-title">📋 COGSD Escala</h1>', unsafe_allow_html=True)
+    st.markdown('<h1 class="header-title">📋 COGSD | Escala</h1>', unsafe_allow_html=True)
     st.markdown(
         f'<p class="header-subtitle">Logado como: {usuario["email"]} '
         f'({get_role()})</p>', unsafe_allow_html=True
@@ -1914,56 +2054,6 @@ def aba_exportacao():
             mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
             use_container_width=True
         )
-
-
-# ============================================
-# ABA: IMPORTAÇÃO
-# ============================================
-def aba_importacao():
-    st.markdown("### 📥 Importar Escala (Restaurar Backup)")
-    st.caption(
-        "⚠️ **Atenção:** A importação **substitui** todos os turnos existentes."
-    )
-
-    arquivo = st.file_uploader("Selecione o JSON de backup", type=["json"])
-
-    if arquivo:
-        try:
-            dados_importados = json.loads(arquivo.read().decode("utf-8"))
-        except Exception as e:
-            st.error(f"❌ Erro ao ler o JSON: {e}")
-            return
-
-        valido, msg = export_service.validar_importacao(dados_importados)
-        if not valido:
-            st.error(f"❌ {msg}")
-            return
-
-        st.success(f"✅ {len(dados_importados)} turnos encontrados no arquivo")
-
-        with st.expander("👁️ Pré-visualizar dados"):
-            st.dataframe(pd.DataFrame(dados_importados).head(20), use_container_width=True)
-
-        st.markdown("---")
-        st.warning(
-            "⚠️ **Confirmação necessária:** Todos os turnos existentes "
-            "serão **APAGADOS** e substituídos pelos do arquivo."
-        )
-
-        confirmar = st.checkbox(
-            "Confirmo que quero substituir TODOS os turnos existentes"
-        )
-
-        if confirmar:
-            if st.button("🔄 Importar e Substituir", type="primary"):
-                with st.spinner("Importando dados..."):
-                    try:
-                        inseridos = export_service.importar(dados_importados)
-                        get_escalas_mes.clear()
-                        st.success(f"✅ {inseridos} turnos importados com sucesso!")
-                        st.balloons()
-                    except Exception as e:
-                        st.error(f"❌ Erro na importação: {e}")
 
 if __name__ == "__main__":
     main()
