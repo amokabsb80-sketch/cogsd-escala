@@ -7,3 +7,7 @@ st-supabase-connection==2.2.1
 supabase==2.22.0
 postgrest==1.1.1
 httpx<0.29
+supabase-auth==2.12.3
+supabase-functions==0.10.1
+storage3==0.12.1
+realtime==2.7.0
