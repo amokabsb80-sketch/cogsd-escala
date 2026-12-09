@@ -271,7 +271,32 @@ def tela_troca_senha():
 def modal_adicionar_turno(dia_info, trabalhadores_dict, data_str, mes, ano, escalas_por_data):
     """Modal para adicionar turno (fecha automaticamente ao confirmar)"""
 
+    # ============================================
+    # CSS CUSTOMIZADO DO MODAL (MAIOR E SEM CORTES)
+    # ============================================
+    st.markdown("""
+    <style>
+        /* Aumenta largura do modal */
+        div[data-testid="stDialog"] > div {
+            max-width: 1000px !important;
+            width: 1000px !important;
+        }
+
+        /* Checkboxes compactos e sem cortar */
+        div[data-testid="stDialog"] [data-testid="stCheckbox"] {
+            padding: 0 !important;
+            margin: 0 !important;
+        }
+
+        div[data-testid="stDialog"] [data-testid="stCheckbox"] p {
+            font-size: 0.75em !important;
+            white-space: nowrap !important;
+        }
+    </style>
+    """, unsafe_allow_html=True)
+
     st.markdown(f"**{dia_info['data_formatada']}**")
+    # ... resto do código
 
     if not trabalhadores_dict:
         st.warning("Cadastre trabalhadores primeiro!")
@@ -312,14 +337,36 @@ def modal_adicionar_turno(dia_info, trabalhadores_dict, data_str, mes, ano, esca
     st.markdown("---")
     st.markdown("**📅 Replicar para outros dias da semana:**")
 
-    dias_semana_abrev = ["Seg", "Ter", "Qua", "Qui", "Sex", "Sáb", "Dom"]
+    dias_semana_abrev = ["Seg", "Ter", "Qua", "Qui", "Sex"]
     data_atual_obj = dia_info['data']
     inicio_semana = data_atual_obj - timedelta(days=data_atual_obj.weekday())
 
     dias_selecionados = []
-    cols_dias = st.columns(7)
 
-    for i in range(7):
+    # ============================================
+    # CHECKBOXES DOS DIAS — COMPACTO E SEM CORTAR
+    # ============================================
+    st.markdown("""
+    <style>
+        /* Reduz o espaço do checkbox no modal */
+        div[data-testid="stDialog"] [data-testid="stCheckbox"] {
+            padding: 0 !important;
+            margin: 0 !important;
+        }
+        div[data-testid="stDialog"] [data-testid="stCheckbox"] label {
+            gap: 4px !important;
+        }
+        div[data-testid="stDialog"] [data-testid="stCheckbox"] p {
+            font-size: 0.75em !important;
+            white-space: nowrap !important;
+        }
+    </style>
+    """, unsafe_allow_html=True)
+
+    # Colunas com larguras equilibradas
+    cols_dias = st.columns(5, gap="small")
+
+    for i in range(5):
         dia_rep = inicio_semana + timedelta(days=i)
         dia_iso_rep = dia_rep.isoformat()
 
@@ -335,6 +382,9 @@ def modal_adicionar_turno(dia_info, trabalhadores_dict, data_str, mes, ano, esca
 
             if st.checkbox(label, value=marcado_padrao, key=f"m_rep_{data_str}_{i}"):
                 dias_selecionados.append(dia_rep)
+
+            # Mostra a data abaixo (menor, cinza)
+            st.caption(dia_rep.strftime('%d/%m'))
 
     if st.button("Confirmar", key=f"m_btn_{data_str}", type="primary", use_container_width=True):
         if not dias_selecionados:
