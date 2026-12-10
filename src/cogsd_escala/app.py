@@ -590,6 +590,7 @@ def aba_escala():
 
                 # ============================================
                 # CALCULA O PERCENTUAL
+                # Plantão CONTA como presença.
                 # ============================================
                 percentual = None
 
@@ -601,7 +602,8 @@ def aba_escala():
                     if not trab:
                         continue
                     ocorr = e.get("ocorrencia")
-                    if ocorr is None or ocorr == "":
+                    # Plantão entra em "normais" (conta como presença)
+                    if ocorr is None or ocorr == "" or ocorr == "Plantão":
                         turnos_normais.append(e)
                     else:
                         turnos_ocorrencia.append(e)
@@ -617,10 +619,24 @@ def aba_escala():
                         excecoes_no_dia += 1
 
                 denominador = total_trabalhadores_ativos - excecoes_no_dia
-                numerador = len(turnos_normais)
+                numerador = len(turnos_normais)  # inclui Plantão
 
                 if denominador > 0:
                     percentual = (numerador / denominador) * 100
+
+                # ============================================
+                # DETECTA SE O DIA TEM APENAS PLANTÃO
+                # ============================================
+                # Verifica se TODOS os escalados são Plantão (e há pelo menos 1)
+                tipos_ocorrencia_no_dia = set()
+                for e in escalas_dia:
+                    if e.get("trabalhador_id") in todos_dict:
+                        tipos_ocorrencia_no_dia.add(e.get("ocorrencia"))
+
+                apenas_plantao = (
+                        len(escalas_dia) > 0
+                        and tipos_ocorrencia_no_dia == {"Plantão"}
+                )
 
                 # ============================================
                 # 2º: DEFINE CORES DO DIA
@@ -641,27 +657,70 @@ def aba_escala():
 
                 # ============================================
                 # 3º: BADGE DO PERCENTUAL
+                # Prioridade:
+                # 1. Dia especial / fim de semana → sempre verde
+                # 2. Só Plantão → regra especial
+                # 3. Dia útil normal → regra normal
                 # ============================================
                 badge_percentual = ""
                 if percentual is not None:
-                    if percentual < 50:
+                    if dia_especial or dia_info['is_fim_semana']:
+                        # ============================================
+                        # DIA ESPECIAL / FIM DE SEMANA → cinza
+                        # ============================================
                         badge_percentual = (
                             f'<div style="position:absolute;top:4px;right:4px;'
-                            f'background:#e74c3c;color:white;'
+                            f'background:#95a5a6;color:white;'
                             f'padding:2px 6px;border-radius:8px;'
                             f'font-size:0.75em;font-weight:bold;" '
-                            f'title="Presença abaixo de 50%">'
-                            f'⚠️ {percentual:.0f}%</div>'
-                        )
-                    else:
-                        badge_percentual = (
-                            f'<div style="position:absolute;top:4px;right:4px;'
-                            f'background:#27ae60;color:white;'
-                            f'padding:2px 6px;border-radius:8px;'
-                            f'font-size:0.75em;font-weight:bold;" '
-                            f'title="Presença adequada">'
+                            f'title="Dia especial / fim de semana">'
                             f'{percentual:.0f}%</div>'
                         )
+                    elif apenas_plantao:
+                        # ============================================
+                        # REGRA ESPECIAL: dia só com Plantão
+                        # ≤ 10% → verde | > 10% → cinza
+                        # ============================================
+                        if percentual <= 10:
+                            badge_percentual = (
+                                f'<div style="position:absolute;top:4px;right:4px;'
+                                f'background:#27ae60;color:white;'
+                                f'padding:2px 6px;border-radius:8px;'
+                                f'font-size:0.75em;font-weight:bold;" '
+                                f'title="Plantão - presença mínima (≤10%)">'
+                                f'{percentual:.0f}%</div>'
+                            )
+                        else:
+                            badge_percentual = (
+                                f'<div style="position:absolute;top:4px;right:4px;'
+                                f'background:#95a5a6;color:white;'
+                                f'padding:2px 6px;border-radius:8px;'
+                                f'font-size:0.75em;font-weight:bold;" '
+                                f'title="Plantão">'
+                                f'{percentual:.0f}%</div>'
+                            )
+                    else:
+                        # ============================================
+                        # REGRA NORMAL: < 50% vermelho | ≥ 50% verde
+                        # ============================================
+                        if percentual < 50:
+                            badge_percentual = (
+                                f'<div style="position:absolute;top:4px;right:4px;'
+                                f'background:#e74c3c;color:white;'
+                                f'padding:2px 6px;border-radius:8px;'
+                                f'font-size:0.75em;font-weight:bold;" '
+                                f'title="Presença abaixo de 50%">'
+                                f'⚠️ {percentual:.0f}%</div>'
+                            )
+                        else:
+                            badge_percentual = (
+                                f'<div style="position:absolute;top:4px;right:4px;'
+                                f'background:#27ae60;color:white;'
+                                f'padding:2px 6px;border-radius:8px;'
+                                f'font-size:0.75em;font-weight:bold;" '
+                                f'title="Presença adequada">'
+                                f'{percentual:.0f}%</div>'
+                            )
 
                 # ============================================
                 # 4º: MONTA O CARD
@@ -754,6 +813,8 @@ def aba_escala():
 
                         # Emoji por ocorrência
                         emoji_ocorr = ""
+                        bg_emoji = "transparent"    # ← precisa estar aqui
+                        cor_emoji = "white"         # ← precisa estar aqui
                         if ocorrencia == "Falta sem justificativa":
                             emoji_ocorr = "🚫"
                         elif ocorrencia == "Licença médica":
@@ -764,6 +825,8 @@ def aba_escala():
                             emoji_ocorr = "🏖️"
                         elif ocorrencia == "Plantão":
                             emoji_ocorr = "🚨"
+                            bg_emoji = "#FFF200"      # amarelo
+                            cor_emoji = "#000000"     # fonte preta
                         elif ocorrencia == "Usufruto do Banco de Horas":
                             emoji_ocorr = "⏰"
                         elif ocorrencia == "PEPS":
@@ -789,8 +852,9 @@ def aba_escala():
 
                         if emoji_ocorr:
                             card_html += (
-                                f'<span style="padding:1px 5px; '
-                                f'border-radius:3px; '
+                                f'<span style="padding:2px 6px; '
+                                f'border-radius:4px; '
+                                f'background:{bg_emoji}; color:{cor_emoji}; '
                                 f'font-size:0.85em; font-weight:bold;" '
                                 f'title="{ocorrencia}">'
                                 f'{emoji_ocorr}</span>'
