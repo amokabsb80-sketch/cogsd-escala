@@ -3,6 +3,7 @@
 
 import streamlit as st
 from datetime import date, datetime, timedelta
+from collections import defaultdict
 import pandas as pd
 import json
 import plotly.express as px
@@ -1877,23 +1878,434 @@ def aba_relatorios():
             st.info("Nenhum dia útil no período para análise.")
 
     # ============================================
-    # RODAPÉ: estatísticas resumidas
+    # RODAPÉ: estatísticas (colunas centralizadas)
     # ============================================
     st.markdown("---")
 
-    col_s1, col_s2, col_s3 = st.columns(3)
-    with col_s1:
-        st.metric("Dias úteis analisados", len(dias_uteis_normais))
-    with col_s2:
-        st.metric("Dias que cumprem ≥ 50%", dias_cumpre)
-    with col_s3:
-        st.metric("Dias que NÃO cumprem", dias_nao_cumpre)
+    col_esq, col_centro, col_dir = st.columns([1, 3, 1])
 
-    st.caption(
-        "💡 **Critério:** Considera apenas **dias úteis normais**, excluindo "
-        "fins de semana, feriados, pontos facultativos e dias só de Plantão. "
-        "O percentual é calculado como (presenças) / (total ativo − exceções)."
+    with col_centro:
+        col_s1, col_s2, col_s3 = st.columns(3)
+
+        with col_s1:
+            st.markdown(f"""
+            <div style="background: #ffffff; border: 1px solid #e2e8f0; border-radius: 12px; padding: 20px; text-align: center; box-shadow: 0 2px 8px rgba(0,0,0,0.06);">
+                <div style="font-size: 2.2em; font-weight: 700; color: #1f2937;">{len(dias_uteis_normais)}</div>
+                <div style="font-size: 0.85em; color: #64748b;">📋 Dias úteis analisados</div>
+            </div>
+            """, unsafe_allow_html=True)
+
+        with col_s2:
+            st.markdown(f"""
+            <div style="background: #ffffff; border: 1px solid #e2e8f0; border-left: 4px solid #27ae60; border-radius: 12px; padding: 20px; text-align: center; box-shadow: 0 2px 8px rgba(0,0,0,0.06);">
+                <div style="font-size: 2.2em; font-weight: 700; color: #27ae60;">{dias_cumpre}</div>
+                <div style="font-size: 0.85em; color: #64748b;">✅ Cumprem ≥ 50%</div>
+            </div>
+            """, unsafe_allow_html=True)
+
+        with col_s3:
+            st.markdown(f"""
+            <div style="background: #ffffff; border: 1px solid #e2e8f0; border-left: 4px solid #e74c3c; border-radius: 12px; padding: 20px; text-align: center; box-shadow: 0 2px 8px rgba(0,0,0,0.06);">
+                <div style="font-size: 2.2em; font-weight: 700; color: #e74c3c;">{dias_nao_cumpre}</div>
+                <div style="font-size: 0.85em; color: #64748b;">❌ NÃO cumprem</div>
+            </div>
+            """, unsafe_allow_html=True)
+
+    st.markdown(
+        "<div style='text-align: center; font-size: 0.85em; color: #64748b; margin-top: 12px;'>"
+        "💡 <b>Critério:</b> Considera apenas <b>dias úteis normais</b>, "
+        "excluindo fins de semana, feriados, pontos facultativos e dias só de Plantão."
+        "</div>",
+        unsafe_allow_html=True
     )
+
+    # ============================================
+    # SEÇÃO 2: ANÁLISE POR TRABALHADOR
+    # ============================================
+    st.markdown("---")
+    st.markdown("## 👤 Análise por Trabalhador")
+    st.caption(
+        "Os filtros de **Ano** e **Mês** acima se aplicam a esta seção também."
+    )
+
+    # Seletor de trabalhador
+    if not todos_trabalhadores:
+        st.info("Nenhum trabalhador cadastrado.")
+        return
+
+    nomes_trab = ["Todos os trabalhadores"] + sorted(
+        [t["nome"] for t in todos_trabalhadores]
+    )
+
+    col_trab, col_metrica = st.columns([2, 1])
+
+    with col_trab:
+        trab_sel = st.selectbox(
+            "Trabalhador",
+            nomes_trab,
+            key="rel_trab_sel"
+        )
+
+    with col_metrica:
+        metrica_sel = st.selectbox(
+            "Métrica",
+            [
+                #"📊 Ocorrências (contagem)",
+                #"📈 Dias normais vs ocorrências",
+                #"🍩 Distribuição de ocorrências",
+                "📅 Férias no período",
+            ],
+            key="rel_metrica_sel"
+        )
+
+    # ============================================
+    # COLETA DADOS DO(S) TRABALHADOR(ES)
+    # ============================================
+    if trab_sel == "Todos os trabalhadores":
+        trab_ids_sel = [t["id"] for t in todos_trabalhadores]
+    else:
+        trab_ids_sel = [
+            t["id"] for t in todos_trabalhadores if t["nome"] == trab_sel
+        ]
+
+    # Filtra escalas do período para o(s) trabalhador(es)
+    escalas_sel = [
+        e for e in escalas_periodo
+        if e["trabalhador_id"] in trab_ids_sel
+    ]
+
+    # ============================================
+    # GRÁFICO: OCORRÊNCIAS (CONTAGEM)
+    # ============================================
+    if metrica_sel == "📊 Ocorrências (contagem)":
+        # Conta por tipo de ocorrência
+        contagem_ocorr = {
+            "Dia normal": 0,
+            "Plantão": 0,
+            "Falta sem justificativa": 0,
+            "Licença médica": 0,
+            "Licença pessoal": 0,
+            "Férias": 0,
+            "Usufruto do Banco de Horas": 0,
+            "PEPS": 0,
+            "Outros": 0,
+        }
+
+        for e in escalas_sel:
+            ocorr = e.get("ocorrencia")
+            if ocorr is None or ocorr == "":
+                contagem_ocorr["Dia normal"] += 1
+            elif ocorr in contagem_ocorr:
+                contagem_ocorr[ocorr] += 1
+
+        # Remove categorias com 0
+        contagem_ocorr = {k: v for k, v in contagem_ocorr.items() if v > 0}
+
+        if contagem_ocorr:
+            df_ocorr = pd.DataFrame([
+                {"Ocorrência": k, "Quantidade": v}
+                for k, v in contagem_ocorr.items()
+            ]).sort_values("Quantidade", ascending=True)
+
+            fig_ocorr = px.bar(
+                df_ocorr,
+                x="Quantidade",
+                y="Ocorrência",
+                orientation="h",
+                text="Quantidade",
+                color="Ocorrência",
+                color_discrete_map={
+                    "Dia normal": "#27ae60",
+                    "Plantão": "#FFC107",
+                    "Falta sem justificativa": "#e74c3c",
+                    "Licença médica": "#c0392b",
+                    "Licença pessoal": "#e67e22",
+                    "Férias": "#3498db",
+                    "Usufruto do Banco de Horas": "#f39c12",
+                    "PEPS": "#9b59b6",
+                    "Outros": "#95a5a6",
+                },
+            )
+            fig_ocorr.update_traces(
+                textposition="outside",
+                textfont=dict(size=12, color="#1f2937", family="Arial Black"),
+            )
+            fig_ocorr.update_layout(
+                height=max(300, len(df_ocorr) * 45 + 100),
+                margin=dict(l=20, r=40, t=20, b=20),
+                paper_bgcolor="rgba(0,0,0,0)",
+                plot_bgcolor="rgba(0,0,0,0)",
+                font=dict(family="Arial", color="#1f2937"),
+                xaxis=dict(title="Quantidade", showgrid=True, gridcolor="#e2e8f0"),
+                yaxis=dict(title=""),
+                showlegend=False,
+            )
+            st.plotly_chart(fig_ocorr, use_container_width=True)
+        else:
+            st.info("Nenhum registro no período.")
+
+    # ============================================
+    # GRÁFICO: DIAS NORMAIS VS OCORRÊNCIAS
+    # ============================================
+    elif metrica_sel == "📈 Dias normais vs ocorrências":
+        normais = sum(1 for e in escalas_sel
+                      if e.get("ocorrencia") in {None, ""})
+        ocorrencias = len(escalas_sel) - normais
+
+        fig_nv = go.Figure(data=[go.Bar(
+            x=["Dia normal", "Ocorrência"],
+            y=[normais, ocorrencias],
+            marker_color=["#27ae60", "#e74c3c"],
+            text=[normais, ocorrencias],
+            textposition="outside",
+            textfont=dict(size=14, color="#1f2937", family="Arial Black"),
+        )])
+        fig_nv.update_layout(
+            height=400,
+            margin=dict(l=20, r=20, t=30, b=20),
+            paper_bgcolor="rgba(0,0,0,0)",
+            plot_bgcolor="rgba(0,0,0,0)",
+            font=dict(family="Arial", color="#1f2937"),
+            yaxis=dict(title="Quantidade de dias", showgrid=True, gridcolor="#e2e8f0"),
+            xaxis=dict(title=""),
+            showlegend=False,
+        )
+        st.plotly_chart(fig_nv, use_container_width=True)
+
+    # ============================================
+    # GRÁFICO: DISTRIBUIÇÃO (DONUT)
+    # ============================================
+    elif metrica_sel == "🍩 Distribuição de ocorrências":
+        # Conta por tipo (excluindo dia normal)
+        contagem = {}
+        for e in escalas_sel:
+            ocorr = e.get("ocorrencia")
+            if ocorr and ocorr != "":
+                contagem[ocorr] = contagem.get(ocorr, 0) + 1
+
+        if contagem:
+            fig_donut = go.Figure(data=[go.Pie(
+                labels=list(contagem.keys()),
+                values=list(contagem.values()),
+                hole=0.55,
+                marker=dict(
+                    colors=[
+                        {"Plantão": "#FFC107", "Falta sem justificativa": "#e74c3c",
+                         "Licença médica": "#c0392b", "Licença pessoal": "#e67e22",
+                         "Férias": "#3498db", "Usufruto do Banco de Horas": "#f39c12",
+                         "PEPS": "#9b59b6", "Outros": "#95a5a6"}.get(k, "#95a5a6")
+                        for k in contagem.keys()
+                    ],
+                    line=dict(color="white", width=2),
+                ),
+                textinfo="none",
+                hovertemplate="<b>%{label}</b><br>%{value} dia(s)<br>%{percent}<extra></extra>",
+            )])
+
+            total_ocorr = sum(contagem.values())
+            fig_donut.add_annotation(
+                text=f"<b>{total_ocorr}</b><br><span style='font-size:11px'>ocorrências</span>",
+                x=0.5, y=0.5,
+                font=dict(size=20, color="#1f2937"),
+                showarrow=False,
+            )
+
+            fig_donut.update_layout(
+                height=450,
+                margin=dict(l=20, r=20, t=30, b=20),
+                paper_bgcolor="rgba(0,0,0,0)",
+                font=dict(family="Arial", color="#1f2937"),
+                showlegend=True,
+                legend=dict(
+                    orientation="h",
+                    yanchor="bottom",
+                    y=-0.15,
+                    xanchor="center",
+                    x=0.5,
+                ),
+            )
+            st.plotly_chart(fig_donut, use_container_width=True)
+        else:
+            st.info("Nenhuma ocorrência no período.")
+
+    # ============================================
+    # FÉRIAS NO PERÍODO
+    # ============================================
+    elif metrica_sel == "📅 Férias no período":
+        # Busca férias do(s) trabalhador(es)
+        # IMPORTANTE: busca TODOS os períodos (sem filtrar pelo ano ainda)
+        # porque a numeração (1º, 2º, 3º) é baseada em TODOS os períodos
+        # do trabalhador naquele ano de competência
+
+        todos_ferias_por_trab = {}
+        for trab_id in trab_ids_sel:
+            try:
+                todos_ferias_por_trab[trab_id] = ferias_service.listar_por_trabalhador(trab_id)
+            except Exception:
+                todos_ferias_por_trab[trab_id] = []
+
+        # Numera cada período ANTES de filtrar pelo período de exibição
+        # A numeração é por (trabalhador_id, ano_competencia), ordenada por data_inicio
+        ferias_com_numero = []
+        for trab_id, ferias_trab in todos_ferias_por_trab.items():
+            # Agrupa por ano de competência
+            por_ano = {}
+            for f in ferias_trab:
+                ano_comp = int(f["ano_competencia"])
+                if ano_comp not in por_ano:
+                    por_ano[ano_comp] = []
+                por_ano[ano_comp].append(f)
+
+            # Ordena e numera cada grupo
+            for ano_comp, lista in por_ano.items():
+                lista.sort(key=lambda x: x["data_inicio"])
+                for idx, f in enumerate(lista, start=1):
+                    ferias_com_numero.append({
+                        **f,
+                        "numero_periodo": idx,
+                    })
+
+        # Agora filtra pelo período de exibição (mês/ano)
+        ferias_sel = []
+        periodo_ini = date(ano_rel, meses_buscar[0], 1)
+        from calendar import monthrange
+        ultimo_mes = meses_buscar[-1]
+        periodo_fim = date(ano_rel, ultimo_mes, monthrange(ano_rel, ultimo_mes)[1])
+
+        for f in ferias_com_numero:
+            data_ini_f = date.fromisoformat(f["data_inicio"])
+            data_fim_f = date.fromisoformat(f["data_fim"])
+
+            # Verifica se tem interseção com o período filtrado
+            if not (data_fim_f < periodo_ini or data_ini_f > periodo_fim):
+                ferias_sel.append(f)
+
+        if ferias_sel:
+            st.markdown(f"**{len(ferias_sel)} período(s) de férias encontrado(s):**")
+
+            # ============================================
+            # MONTA A TABELA (com status para TODOS os períodos)
+            # ============================================
+            hoje_data = date.today()
+
+            dados_ferias = []
+            for f in ferias_sel:
+                trab = todos_dict.get(f["trabalhador_id"], {})
+                data_ini_obj = date.fromisoformat(f["data_inicio"])
+                data_fim_obj = date.fromisoformat(f["data_fim"])
+
+                # ============================================
+                # DETERMINA O STATUS
+                # ============================================
+                if hoje_data > data_fim_obj:
+                    # Já passou
+                    status = "✅ Concluída"
+                    status_key = "concluida"
+                elif hoje_data < data_ini_obj:
+                    # Ainda vai acontecer
+                    status = "⏳ A gozar"
+                    status_key = "a_gozar"
+                else:
+                    # Hoje está dentro do período
+                    status = "🟡 Vigente"
+                    status_key = "vigente"
+
+                dados_ferias.append({
+                    "Trabalhador": trab.get("nome", "—"),
+                    "Ano Competência": int(f["ano_competencia"]),
+                    "Período": f"{f['numero_periodo']}º",
+                    "Início": data_ini_obj.strftime("%d/%m/%Y"),
+                    "Fim": data_fim_obj.strftime("%d/%m/%Y"),
+                    "Dias": f["dias"],
+                    "Status": status,
+                    "_status_key": status_key,
+                })
+
+            df_ferias = pd.DataFrame(dados_ferias)
+
+            # Ordena por trabalhador → ano → período
+            df_ferias = df_ferias.sort_values(
+                ["Trabalhador", "Ano Competência", "Período"]
+            ).reset_index(drop=True)
+
+            # ============================================
+            # RENDERIZA COM DESTAQUE POR STATUS
+            # ============================================
+            df_exibir = df_ferias.drop(columns=["_status_key"]).copy()
+
+            def estilizar(row):
+                idx = row.name
+                status_key = df_ferias.loc[idx, "_status_key"]
+
+                if status_key == "vigente":
+                    # Amarelo institucional + borda dourada
+                    return [
+                        'background-color: #FFF3CD; color: #856404; '
+                        'font-weight: bold; border-left: 4px solid #C9A227;'
+                    ] * len(row)
+                elif status_key == "concluida":
+                    # Cinza suave + borda cinza escuro
+                    return [
+                        'background-color: #E2E8F0; color: #475569; '
+                        'font-weight: 500; border-left: 4px solid #94A3B8;'
+                    ] * len(row)
+                else:  # a_gozar
+                    # Branco + borda cinza clara
+                    return [
+                        'background-color: #FFFFFF; color: #334155; '
+                        'border-left: 4px solid #CBD5E1;'
+                    ] * len(row)
+
+            styled_df = df_exibir.style.apply(estilizar, axis=1)
+
+            st.dataframe(styled_df, use_container_width=True, hide_index=True)
+
+            # ============================================
+            # LEGENDA
+            # ============================================
+            st.markdown(
+                "<div style='display: flex; gap: 20px; justify-content: center; "
+                "font-size: 0.85em; color: #64748b; margin-top: 12px; flex-wrap: wrap;'>"
+                "<div>🟡 <b>Vigente</b> — inclui a data atual</div>"
+                "<div>✅ <b>Concluída</b> — já terminou</div>"
+                "<div>⏳ <b>A gozar</b> — ainda vai acontecer</div>"
+                "</div>",
+                unsafe_allow_html=True
+            )
+            st.caption(f"📅 Data de referência: {hoje_data.strftime('%d/%m/%Y')}")
+
+            # Gráfico de barras: dias de férias por trabalhador
+            df_ferias_agg = df_ferias.groupby("Trabalhador")["Dias"].sum().reset_index()
+            df_ferias_agg = df_ferias_agg.sort_values("Dias", ascending=True)
+
+            fig_ferias = px.bar(
+                df_ferias_agg,
+                x="Dias",
+                y="Trabalhador",
+                orientation="h",
+                text="Dias",
+                color="Dias",
+                color_continuous_scale="Blues",
+                range_color=(0, 40),
+            )
+            fig_ferias.update_traces(
+                textposition="outside",
+                textfont=dict(size=12, color="#1f2937", family="Arial Black"),
+            )
+            fig_ferias.update_layout(
+                height=max(300, len(df_ferias_agg) * 45 + 100),
+                margin=dict(l=20, r=40, t=20, b=20),
+                paper_bgcolor="rgba(0,0,0,0)",
+                plot_bgcolor="rgba(0,0,0,0)",
+                font=dict(family="Arial", color="#1f2937"),
+                xaxis=dict(title="Dias de férias", showgrid=True, gridcolor="#e2e8f0"),
+                yaxis=dict(title=""),
+                coloraxis_showscale=False,
+                showlegend=False,
+            )
+            st.plotly_chart(fig_ferias, use_container_width=True)
+        else:
+            st.info("Nenhum período de férias no período selecionado.")
 
 # ============================================
 # ABA: USUÁRIOS (admin)
