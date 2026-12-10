@@ -5,6 +5,8 @@ import streamlit as st
 from datetime import date, datetime, timedelta
 import pandas as pd
 import json
+import plotly.express as px
+import plotly.graph_objects as go
 import uuid
 
 # Imports do projeto
@@ -1623,6 +1625,276 @@ def aba_ferias():
                 get_escalas_mes.clear()
                 st.rerun()
 
+
+# ============================================
+# ABA: RELATÓRIOS
+# ============================================
+def aba_relatorios():
+    st.markdown("### 📊 Relatórios")
+
+    # ============================================
+    # FILTROS NO TOPO
+    # ============================================
+    col_ano, col_mes = st.columns(2)
+
+    hoje = date.today()
+    ano_atual = hoje.year
+    anos = CalendarService.get_anos_disponiveis()
+
+    if ano_atual in anos:
+        index_ano = anos.index(ano_atual)
+    else:
+        index_ano = 0
+
+    with col_ano:
+        ano_rel = st.selectbox("Ano de competência", anos, index=index_ano, key="rel_ano")
+
+    with col_mes:
+        meses = CalendarService.get_meses(ano_rel)
+        # "Todos os meses" primeiro, para deixar claro que é a opção global
+        opcoes_mes = ["📅 Todos os meses"] + [m[1] for m in meses]
+
+        # Mês atual como padrão (se o ano for o atual)
+        if ano_rel == ano_atual:
+            mes_atual_nome = CalendarService.NOMES_MESES[hoje.month - 1]
+            index_mes = opcoes_mes.index(mes_atual_nome) if mes_atual_nome in opcoes_mes else 0
+        else:
+            index_mes = 0
+
+        mes_rel = st.selectbox("Mês", opcoes_mes, index=index_mes, key="rel_mes")
+
+        # Converte o label para o valor de comparação
+        if mes_rel == "📅 Todos os meses":
+            mes_rel_valor = "Todos"
+        else:
+            mes_rel_valor = mes_rel
+
+    # ============================================
+    # BUSCA DADOS
+    # ============================================
+    todos_trabalhadores = get_trabalhadores(apenas_ativos=True)
+    todos_dict = {t["id"]: t for t in todos_trabalhadores}
+    total_ativos = len(todos_trabalhadores)
+
+    dias_especiais = get_dias_especiais(ano_rel)
+    dias_especiais_set = {d["data"]: d for d in dias_especiais}
+
+    # ============================================
+    # COLETA DADOS DO PERÍODO
+    # ============================================
+    if mes_rel_valor == "Todos":
+        meses_buscar = [m[0] for m in CalendarService.get_meses(ano_rel)]
+    else:
+        meses_buscar = [
+            m[0] for m in CalendarService.get_meses(ano_rel) if m[1] == mes_rel_valor
+        ]
+
+    escalas_periodo = []
+    for m in meses_buscar:
+        escalas_periodo.extend(get_escalas_mes(ano_rel, m))
+
+    # Mostra o período selecionado
+    if mes_rel_valor == "Todos":
+        st.info(f"📅 **Período analisado:** Ano completo de {ano_rel}")
+    else:
+        st.info(f"📅 **Período analisado:** {mes_rel_valor} de {ano_rel}")
+
+    # ============================================
+    # 1. DIAS EM DIA NORMAL POR TRABALHADOR
+    # ============================================
+    dias_normais_por_trab = {}
+    for t in todos_trabalhadores:
+        dias_normais_por_trab[t["id"]] = 0
+
+    for e in escalas_periodo:
+        trab_id = e["trabalhador_id"]
+        ocorr = e.get("ocorrencia")
+        # Conta apenas se for dia normal (None/vazio)
+        if (ocorr is None or ocorr == "") and trab_id in dias_normais_por_trab:
+            dias_normais_por_trab[trab_id] += 1
+
+    # Prepara DataFrame
+    dados_grafico1 = []
+    for trab_id, qtd in dias_normais_por_trab.items():
+        trab = todos_dict.get(trab_id)
+        if trab:
+            dados_grafico1.append({
+                "Trabalhador": trab["nome"],
+                "Dias Normais": qtd,
+            })
+
+    df1 = pd.DataFrame(dados_grafico1).sort_values("Dias Normais", ascending=True)
+
+    # ============================================
+    # 2. DIAS ÚTEIS NORMAIS (para o gráfico de pizza)
+    # ============================================
+    # Lista todos os dias do período
+    dias_uteis_normais = []
+    for m in meses_buscar:
+        from calendar import monthrange
+        ultimo_dia = monthrange(ano_rel, m)[1]
+        for dia in range(1, ultimo_dia + 1):
+            d = date(ano_rel, m, dia)
+            data_iso = d.isoformat()
+
+            # Exclui fim de semana
+            if d.weekday() >= 5:
+                continue
+            # Exclui dia especial
+            if data_iso in dias_especiais_set:
+                continue
+
+            # Verifica se é "só plantão" (exclui)
+            escalas_dia = [e for e in escalas_periodo if e["data"] == data_iso]
+            if escalas_dia:
+                tipos = set(e.get("ocorrencia") for e in escalas_dia if e["trabalhador_id"] in todos_dict)
+                if tipos == {"Plantão"}:
+                    continue
+
+            # Verifica % de presença do dia
+            # Exceções do Art. 12 (não contam no denominador)
+            excecoes = sum(
+                1 for e in escalas_dia
+                if e.get("ocorrencia") in {
+                    "Férias", "Licença médica", "Licença pessoal",
+                    "Usufruto do Banco de Horas", "PEPS", "Outros",
+                }
+            )
+            # Presença = dia normal + plantão
+            presencas = sum(
+                1 for e in escalas_dia
+                if e.get("ocorrencia") in {None, "", "Plantão"}
+            )
+
+            denominador = total_ativos - excecoes
+            if denominador <= 0:
+                continue
+
+            percentual_dia = (presencas / denominador) * 100
+            dias_uteis_normais.append({
+                "data": data_iso,
+                "percentual": percentual_dia,
+                "cumpre_50": percentual_dia >= 50,
+            })
+
+    # Conta dias que cumprem/não cumprem
+    dias_cumpre = sum(1 for d in dias_uteis_normais if d["cumpre_50"])
+    dias_nao_cumpre = len(dias_uteis_normais) - dias_cumpre
+
+    # ============================================
+    # RENDERIZA OS 2 GRÁFICOS
+    # ============================================
+    st.markdown("---")
+
+    col_g1, col_g2 = st.columns([3, 2])
+
+    # ============================================
+    # GRÁFICO 1: BARRAS HORIZONTAIS
+    # ============================================
+    with col_g1:
+        st.markdown("#### Dias em Dia Normal por Trabalhador")
+
+        if not df1.empty and df1["Dias Normais"].sum() > 0:
+            fig1 = px.bar(
+                df1,
+                x="Dias Normais",
+                y="Trabalhador",
+                orientation="h",
+                text="Dias Normais",
+                color="Dias Normais",
+                color_continuous_scale="Reds",
+            )
+            fig1.update_traces(
+                textposition="outside",
+                textfont=dict(size=12, color="#1f2937", family="Arial Black"),
+            )
+            fig1.update_layout(
+                height=max(300, len(df1) * 35 + 100),
+                margin=dict(l=20, r=40, t=20, b=20),
+                paper_bgcolor="rgba(0,0,0,0)",
+                plot_bgcolor="rgba(0,0,0,0)",
+                font=dict(family="Arial", color="#1f2937"),
+                xaxis=dict(
+                    title="Quantidade de dias",
+                    showgrid=True,
+                    gridcolor="#e2e8f0",
+                ),
+                yaxis=dict(title=""),
+                coloraxis_showscale=False,
+                showlegend=False,
+            )
+            st.plotly_chart(fig1, use_container_width=True)
+        else:
+            st.info("Nenhum dia normal registrado no período.")
+
+    # ============================================
+    # GRÁFICO 2: PIZZA/DONUT (50% cumprido)
+    # ============================================
+    with col_g2:
+        st.markdown("#### Cumprimento do Mínimo Diário de 50%")
+
+        if len(dias_uteis_normais) > 0:
+            fig2 = go.Figure(data=[go.Pie(
+                labels=["Cumpre ≥ 50%", "Não cumpre < 50%"],
+                values=[dias_cumpre, dias_nao_cumpre],
+                hole=0.55,
+                rotation=160,
+                marker=dict(
+                    colors=["#27ae60", "#94070A"],
+                    line=dict(color="white", width=2),
+                ),
+                textinfo="none",  # ← remove TODOS os textos
+                hovertemplate="<b>%{label}</b><br>%{value} dias<br>%{percent}<extra></extra>",
+            )])
+
+            # Texto central (donut)
+            total_dias_analisados = dias_cumpre + dias_nao_cumpre
+            pct_cumprimento = (dias_cumpre / total_dias_analisados * 100) if total_dias_analisados > 0 else 0
+
+            fig2.add_annotation(
+                text=f"<b>{pct_cumprimento:.0f}%</b><br><span style='font-size:11px'>cumprimento</span>",
+                x=0.5, y=0.5,
+                font=dict(size=20, color="#1f2937"),
+                showarrow=False,
+            )
+
+            fig2.update_layout(
+                height=350,
+                margin=dict(l=20, r=20, t=30, b=20),
+                paper_bgcolor="rgba(0,0,0,0)",
+                font=dict(family="Arial", color="#1f2937"),
+                showlegend=True,
+                legend=dict(
+                    orientation="h",
+                    yanchor="bottom",
+                    y=-0.1,
+                    xanchor="center",
+                    x=0.5,
+                ),
+            )
+            st.plotly_chart(fig2, use_container_width=True)
+        else:
+            st.info("Nenhum dia útil no período para análise.")
+
+    # ============================================
+    # RODAPÉ: estatísticas resumidas
+    # ============================================
+    st.markdown("---")
+
+    col_s1, col_s2, col_s3 = st.columns(3)
+    with col_s1:
+        st.metric("Dias úteis analisados", len(dias_uteis_normais))
+    with col_s2:
+        st.metric("Dias que cumprem ≥ 50%", dias_cumpre)
+    with col_s3:
+        st.metric("Dias que NÃO cumprem", dias_nao_cumpre)
+
+    st.caption(
+        "💡 **Critério:** Considera apenas **dias úteis normais**, excluindo "
+        "fins de semana, feriados, pontos facultativos e dias só de Plantão. "
+        "O percentual é calculado como (presenças) / (total ativo − exceções)."
+    )
+
 # ============================================
 # ABA: USUÁRIOS (admin)
 # ============================================
@@ -2076,7 +2348,7 @@ def main():
         with tab_dias:
             aba_dias_especiais()
         with tab_rel:
-            st.info("Em breve (Fase 3)")
+            aba_relatorios()
         with tab_export:
             sub_tab_exp, sub_tab_imp = st.tabs(["📤 Exportar", "📥 Importar"])
             with sub_tab_exp:
@@ -2105,7 +2377,7 @@ def main():
         with tab_dias:
             aba_dias_especiais()
         with tab_rel:
-            st.info("Em breve (Fase 3)")
+            aba_relatorios()
         with tab_export:
             aba_exportacao()
 
@@ -2124,7 +2396,7 @@ def main():
         with tab_ferias:
             aba_ferias()
         with tab_rel:
-            st.info("Em breve (Fase 3)")
+            aba_relatorios()
         with tab_dias:
             aba_dias_especiais()
 
