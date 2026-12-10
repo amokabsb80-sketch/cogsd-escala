@@ -134,6 +134,24 @@ st.markdown("""
     }
 
     /* ============================================
+       TRABALHADOR NÃO ESCALADO (SOMBRA)
+       ============================================ */
+    .trab-sombra {
+        background: #94a3b8 !important;
+        color: #cbd5e1 !important;
+        border-radius: 5px;
+        padding: 3px 6px;
+        margin: 2px 0;
+        font-size: 0.85em;
+        font-weight: 400;
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        opacity: 0.8;
+        border: 1px dashed #e2e8f0;
+    }
+    
+    /* ============================================
        DESTAQUE DO PRÓPRIO TRABALHADOR
        ============================================ */
     @keyframes pulse-meu-nome {
@@ -156,7 +174,7 @@ st.markdown("""
     
     .meu-turno::after {
         content: " 👈";
-        font-size: 1.0em;
+        font-size: 0.85em;
     }
     
     .dia-hoje {
@@ -682,63 +700,78 @@ def aba_escala():
                     )
 
                 # ============================================
-                # 5º: TURNOS (ordenados)
+                # 5º: TURNOS — TODOS OS TRABALHADORES
+                # Escalados aparecem normais; não escalados em sombra.
+                # Ordem alfabética.
                 # ============================================
-                for e in turnos_ordenados:
-                    trab = todos_dict.get(e["trabalhador_id"])
-                    if trab:
+                # Cria dicionário de escalados por trabalhador_id
+                escalados_dict = {
+                    e["trabalhador_id"]: e for e in turnos_ordenados
+                }
+
+                # Ordena TODOS os trabalhadores por nome (A-Z, case-insensitive)
+                todos_ordenados = sorted(
+                    todos_dict.values(),
+                    key=lambda t: t.get("nome", "").lower()
+                )
+
+                for trab in todos_ordenados:
+                    trab_id_iter = trab["id"]
+                    e = escalados_dict.get(trab_id_iter)  # None se não escalado
+
+                    # Verifica se é o próprio trabalhador logado
+                    is_meu_turno = (trab_id_iter == trabalhador_logado_id)
+                    classe_meu = "meu-turno" if is_meu_turno else ""
+
+                    if e is None:
+                        # ============================================
+                        # NÃO ESCALADO — SOMBRA
+                        # ============================================
+                        card_html += (
+                            f'<div class="trab-sombra">'
+                            f'<span>{trab["nome"][:12]}</span>'
+                            f'</div>'
+                        )
+                    else:
+                        # ============================================
+                        # ESCALADO — CARD NORMAL
+                        # ============================================
                         ocorrencia = e.get("ocorrencia")
+
                         # Mostra turno apenas se NÃO houver ocorrência
                         if ocorrencia:
                             turno_txt = ""
                         else:
                             turno_txt = e.get("turno") or "Diurno"
 
-                        # ============================================
-                        # COR DO CARD: cinza claro se tiver ocorrência
-                        # ============================================
+                        # Cor do card
                         if ocorrencia:
-                            # Cinza claro (ocorrência)
                             cor_trab = "#ECEFF1"
-                            cor_texto = "#37474F"  # cinza escuro (contraste)
+                            cor_texto = "#37474F"
                         else:
-                            # Cor original do cadastro (dia normal)
                             cor_trab = trab.get("cor", "#3498db")
                             cor_texto = "white"
 
-                        # Emoji e cor de destaque por ocorrência
+                        # Emoji por ocorrência
                         emoji_ocorr = ""
-                        badge_cor = ""
                         if ocorrencia == "Falta sem justificativa":
                             emoji_ocorr = "🚫"
-                            #badge_cor = "#c0392b"
                         elif ocorrencia == "Licença médica":
                             emoji_ocorr = "🏥"
-                            #badge_cor = "#e74c3c"
                         elif ocorrencia == "Licença pessoal":
                             emoji_ocorr = "📋"
-                            #badge_cor = "#e67e22"
                         elif ocorrencia == "Férias":
                             emoji_ocorr = "🏖️"
-                            #badge_cor = "#3498db"
                         elif ocorrencia == "Plantão":
                             emoji_ocorr = "🚨"
-                            #badge_cor = "#e74c3c"
                         elif ocorrencia == "Usufruto do Banco de Horas":
                             emoji_ocorr = "⏰"
-                            #badge_cor = "#f39c12"
                         elif ocorrencia == "PEPS":
                             emoji_ocorr = "📝"
-                            #badge_cor = "#9b59b6"
                         elif ocorrencia == "Outros":
                             emoji_ocorr = "📌"
-                            #badge_cor = "#95a5a6"
 
-                        # Aplica destaque se for o próprio trabalhador logado
-                        is_meu_turno = (trab["id"] == trabalhador_logado_id)
-                        classe_meu = "meu-turno" if is_meu_turno else ""
-
-                        # Monta o texto do nome (com turno se não for ocorrência)
+                        # Nome exibido
                         if turno_txt:
                             nome_exibido = f'{trab["nome"][:12]} ({turno_txt[:7]})'
                         else:
@@ -748,16 +781,17 @@ def aba_escala():
                             f'<div class="{classe_meu}" '
                             f'style="background:{cor_trab};color:{cor_texto};'
                             f'border-radius:5px;padding:3px 6px;margin:2px 0;'
-                            f'font-size:0.85em;font-weight:bold;display:flex;justify-content:space-between;'
+                            f'font-size:0.85em;font-weight:bold;'
+                            f'display:flex;justify-content:space-between;'
                             f'align-items:center;">'
                             f'<span>{nome_exibido}</span>'
                         )
 
                         if emoji_ocorr:
                             card_html += (
-                                f'<span style="background:{badge_cor}; '
-                                f'padding:1px 5px; border-radius:3px; '
-                                f'font-size:0.85em; font-weight:bold; color:white;" '
+                                f'<span style="padding:1px 5px; '
+                                f'border-radius:3px; '
+                                f'font-size:0.85em; font-weight:bold;" '
                                 f'title="{ocorrencia}">'
                                 f'{emoji_ocorr}</span>'
                             )
