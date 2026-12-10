@@ -1793,7 +1793,7 @@ def aba_relatorios():
     # GRÁFICO 1: BARRAS HORIZONTAIS
     # ============================================
     with col_g1:
-        st.markdown("#### Dias em Dia Normal por Trabalhador")
+        st.markdown("#### Dias em Presencial por Trabalhador")
 
         if not df1.empty and df1["Dias Normais"].sum() > 0:
             fig1 = px.bar(
@@ -1826,13 +1826,13 @@ def aba_relatorios():
             )
             st.plotly_chart(fig1, use_container_width=True)
         else:
-            st.info("Nenhum dia normal registrado no período.")
+            st.info("Nenhum dia presencial registrado no período.")
 
     # ============================================
     # GRÁFICO 2: PIZZA/DONUT (50% cumprido)
     # ============================================
     with col_g2:
-        st.markdown("#### Cumprimento do Mínimo Diário de 50%")
+        st.markdown("#### Cumprimento do Mínimo Diário de 50% Presencial")
 
         if len(dias_uteis_normais) > 0:
             fig2 = go.Figure(data=[go.Pie(
@@ -2274,35 +2274,168 @@ def aba_relatorios():
             )
             st.caption(f"📅 Data de referência: {hoje_data.strftime('%d/%m/%Y')}")
 
-            # Gráfico de barras: dias de férias por trabalhador
-            df_ferias_agg = df_ferias.groupby("Trabalhador")["Dias"].sum().reset_index()
-            df_ferias_agg = df_ferias_agg.sort_values("Dias", ascending=True)
+            # ============================================
+            # GRÁFICO: BARRAS HORIZONTAIS EMPILHADAS POR STATUS
+            # ============================================
+            # Monta DataFrame com uma linha por (trabalhador, status)
+            dados_grafico = []
+            for _, row in df_ferias.iterrows():
+                dados_grafico.append({
+                    "Trabalhador": row["Trabalhador"],
+                    "Status": row["Status"],
+                    "Dias": row["Dias"],
+                    "_status_key": row["_status_key"],
+                })
 
+            df_grafico = pd.DataFrame(dados_grafico)
+
+            # ============================================
+            # AGRUPA DADOS
+            # ============================================
+            df_agg = df_grafico.groupby(
+                ["Trabalhador", "Status", "_status_key"]
+            ).agg({"Dias": "sum"}).reset_index()
+
+            # ============================================
+            # ORDENAÇÃO DOS TRABALHADORES
+            # Prioridade: vigente → a gozar → concluída → total
+            # ============================================
+            df_totais = df_agg.groupby("Trabalhador")["Dias"].sum().reset_index()
+            df_totais.columns = ["Trabalhador", "Total"]
+
+            pivot = df_agg.pivot_table(
+                index="Trabalhador",
+                columns="_status_key",
+                values="Dias",
+                aggfunc="sum",
+                fill_value=0,
+            ).reset_index()
+
+            # Garante que todas as colunas existam
+            for col in ["vigente", "a_gozar", "concluida"]:
+                if col not in pivot.columns:
+                    pivot[col] = 0
+
+            pivot = pivot.merge(df_totais, on="Trabalhador")
+
+            # Ordena: vigente (desc) → a_gozar (desc) → concluida (desc) → total (desc)
+            pivot = pivot.sort_values(
+                ["vigente", "a_gozar", "concluida", "Total"],
+                ascending=[False, False, False, False],
+            )
+
+            # ← DEFINE ordem_trabalhadores AQUI
+            ordem_trabalhadores = pivot["Trabalhador"].tolist()
+
+            # ============================================
+            # MAPA DE CORES (MESMAS DA TABELA)
+            # ============================================
+            mapa_cores = {
+                "✅ Concluída": "#E2E8F0",
+                "🟡 Vigente": "#FFF3CD",
+                "⏳ A gozar": "#FFFFFF",
+            }
+
+            mapa_cores_texto = {
+                "✅ Concluída": "#475569",
+                "🟡 Vigente": "#856404",
+                "⏳ A gozar": "#334155",
+            }
+
+            mapa_legenda = {
+                "✅ Concluída": "Concluídas",
+                "🟡 Vigente": "Vigentes",
+                "⏳ A gozar": "A gozar",
+            }
+
+            # ============================================
+            # ORDEM DE EMPILHAMENTO
+            # ============================================
+            ordem_status = ["Concluídas", "Vigentes", "A gozar"]
+            df_agg["_ordem"] = df_agg["Status"].apply(
+                lambda s: next(
+                    (i for i, o in enumerate(ordem_status) if o in s),
+                    99
+                )
+            )
+            df_agg = df_agg.sort_values(["_ordem", "Status"])
+
+            # ============================================
+            # RENOMEIA OS STATUS (sem emojis)
+            # ============================================
+            df_agg["Status_limpo"] = df_agg["Status"].map(mapa_legenda)
+
+            # ============================================
+            # CRIA O GRÁFICO
+            # ============================================
             fig_ferias = px.bar(
-                df_ferias_agg,
+                df_agg,
                 x="Dias",
                 y="Trabalhador",
+                color="Status_limpo",
                 orientation="h",
                 text="Dias",
-                color="Dias",
-                color_continuous_scale="Blues",
-                range_color=(0, 40),
+                color_discrete_map={
+                    mapa_legenda[k]: v for k, v in mapa_cores.items()
+                },
+                barmode="stack",
+                category_orders={
+                    "Status_limpo": list(mapa_legenda.values()),
+                    "Trabalhador": ordem_trabalhadores,
+                },
             )
+
+            # Aplica cor do texto + borda (para barras brancas aparecerem)
+            for trace in fig_ferias.data:
+                status_limpo = trace.name
+                chave_orig = next(
+                    (k for k, v in mapa_legenda.items() if v == status_limpo),
+                    None
+                )
+                cor_texto = mapa_cores_texto.get(chave_orig, "#FFFFFF") if chave_orig else "#FFFFFF"
+
+                trace.textfont = dict(
+                    size=11,
+                    color=cor_texto,
+                    family="Arial Black",
+                )
+
+                trace.marker.line = dict(
+                    color="#94A3B8",
+                    width=1,
+                )
+
             fig_ferias.update_traces(
-                textposition="outside",
-                textfont=dict(size=12, color="#1f2937", family="Arial Black"),
+                textposition="inside",
+                insidetextanchor="middle",
             )
+
             fig_ferias.update_layout(
-                height=max(300, len(df_ferias_agg) * 45 + 100),
-                margin=dict(l=20, r=40, t=20, b=20),
+                height=max(300, df_agg["Trabalhador"].nunique() * 50 + 150),
+                margin=dict(l=20, r=40, t=20, b=80),
                 paper_bgcolor="rgba(0,0,0,0)",
                 plot_bgcolor="rgba(0,0,0,0)",
                 font=dict(family="Arial", color="#1f2937"),
-                xaxis=dict(title="Dias de férias", showgrid=True, gridcolor="#e2e8f0"),
+                xaxis=dict(
+                    title="Dias de férias",
+                    showgrid=True,
+                    gridcolor="#e2e8f0",
+                ),
                 yaxis=dict(title=""),
-                coloraxis_showscale=False,
-                showlegend=False,
+                legend=dict(
+                    orientation="h",
+                    yanchor="top",
+                    y=-0.25,
+                    xanchor="center",
+                    x=0.5,
+                    title="",
+                    bgcolor="rgba(255,255,255,0.9)",
+                    bordercolor="#e2e8f0",
+                    borderwidth=1,
+                ),
+                bargap=0.3,
             )
+
             st.plotly_chart(fig_ferias, use_container_width=True)
         else:
             st.info("Nenhum período de férias no período selecionado.")
